@@ -1,7 +1,7 @@
 //! Syntax highlighting for fenced code blocks in rendered blocks.
 //!
-//! Grammars are bat's Sublime syntaxes (via `two-face`), parsed by `syntect`.
-//! Each token is reduced to a [`Class`], and the class is coloured from the
+//! Grammars are bat's Sublime syntaxes (via `two-face`), parsed by `syntect`,
+//! plus our own for languages bat lacks (`assets/syntaxes`). Each token is reduced to a [`Class`], and the class is coloured from the
 //! theme only when the block is drawn, so a theme switch recolours code
 //! without highlighting it again.
 //!
@@ -15,7 +15,9 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use gpui::Rgba;
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
+use syntect::parsing::{
+    ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxSet, SyntaxSetBuilder,
+};
 use syntect::util::LinesWithEndings;
 
 use crate::theme;
@@ -53,6 +55,15 @@ impl Class {
 pub type Spans = Rc<[(Range<usize>, Class)]>;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+/// Grammars bat doesn't ship. A separate set, so adding them doesn't
+/// re-link all of bat's.
+static OWN_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
+    let roc = include_str!("../assets/syntaxes/roc.sublime-syntax");
+    let mut builder = SyntaxSetBuilder::new();
+    builder.add(SyntaxDefinition::load_from_str(roc, true, None).expect("valid Roc grammar"));
+    builder.build()
+});
 
 /// Scope prefixes, most specific first: `storage.type` must beat `storage`.
 static CLASSES: LazyLock<Vec<(Scope, Class)>> = LazyLock::new(|| {
@@ -110,7 +121,9 @@ pub fn highlight(info: &str, code: &str) -> Option<Spans> {
 fn compute(info: &str, code: &str) -> Option<Spans> {
     let token = info.split_whitespace().next()?.to_ascii_lowercase();
     let token = if token == "shell" { "sh" } else { &token };
-    let syntax = SYNTAXES.find_syntax_by_token(token)?;
+    let (syntaxes, syntax) = [&*OWN_SYNTAXES, &*SYNTAXES]
+        .into_iter()
+        .find_map(|set| Some((set, set.find_syntax_by_token(token)?)))?;
 
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
@@ -129,7 +142,7 @@ fn compute(info: &str, code: &str) -> Option<Spans> {
 
     let mut line_start = 0;
     for line in LinesWithEndings::from(code) {
-        let ops = state.parse_line(line, &SYNTAXES).ok()?;
+        let ops = state.parse_line(line, syntaxes).ok()?;
         let mut pos = 0;
         for (ix, op) in ops {
             push(line_start + pos..line_start + ix, classify(&stack));
@@ -183,6 +196,55 @@ mod tests {
         assert_eq!(class_of(&spans, code, "42"), Class::Constant);
     }
 
+    const ROC: &str = r#"## Doubles every number
+double_all : List(I64) -> List(I64)
+double_all = |nums| nums.map(|n| n * 2)
+main! = |_args| {
+    var $total = 0x1F.U8 + 1.5e3 + 'a'
+    for n in 1..=3 { $total = $total + n }
+    if $total > 10 and True { echo!("big: ${Str.inspect({ a: $total })}\n") } else { crash "no #1" }
+    module = \\raw ${x} text
+}
+app [main!] { pf: platform "https://x" }
+"#;
+
+    /// Roc is our own grammar, so it's checked token by token. Each needle's
+    /// first occurrence is classified by its first character.
+    #[rstest]
+    #[case("## Doubles", Class::Comment)]
+    #[case("double_all :", Class::Function)]
+    #[case("I64", Class::Type)]
+    #[case("->", Class::Keyword)]
+    #[case("map(", Class::Function)]
+    #[case("! = |_args|", Class::Function)]
+    #[case("var", Class::Keyword)]
+    #[case("$total", Class::Plain)]
+    #[case("0x1F", Class::Constant)]
+    #[case("U8", Class::Type)]
+    #[case("1.5e3", Class::Constant)]
+    #[case("'a'", Class::Constant)]
+    #[case("..=", Class::Keyword)]
+    #[case("and", Class::Keyword)]
+    #[case("True", Class::Constant)]
+    #[case("echo!(", Class::Function)]
+    #[case("\"big", Class::String)]
+    #[case("Str.", Class::Type)]
+    #[case("a: $total", Class::Plain)]
+    #[case("\\n", Class::Constant)]
+    #[case("\") }", Class::String)]
+    #[case("crash", Class::Keyword)]
+    #[case("#1", Class::String)]
+    #[case("module =", Class::Plain)]
+    #[case("\\\\raw", Class::String)]
+    #[case("${x}", Class::Plain)]
+    #[case(" text", Class::String)]
+    #[case("app", Class::Keyword)]
+    #[case("platform \"", Class::Keyword)]
+    fn roc_tokens_are_classified(#[case] needle: &str, #[case] class: Class) {
+        let spans = highlight("roc", ROC).expect("roc is known");
+        assert_eq!(class_of(&spans, ROC, needle), class, "{needle:?}");
+    }
+
     #[test]
     fn spans_cover_the_whole_text_in_order() {
         let code = "fn main() {\n    let x = 1;\n}\n";
@@ -210,6 +272,7 @@ mod tests {
     #[case("yaml")]
     #[case("json")]
     #[case("html")]
+    #[case("roc")]
     #[case("python {:height 120}")]
     fn known_languages_resolve(#[case] info: &str) {
         assert!(highlight(info, "x\n").is_some(), "{info} should resolve");

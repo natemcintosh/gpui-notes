@@ -1,0 +1,121 @@
+%YAML 1.2
+---
+# Roc, current (0.1.0) syntax only: `|x|` lambdas, `match`, `${}`
+# interpolation. Hand-written for `src/syntax.rs`, which colours by scope
+# prefix (`comment`, `string`, `constant`, `storage.type`,
+# `entity.name.function`, `variable.function`, `keyword`), so only those
+# prefixes matter here. Lexical details follow tree-sitter-roc's grammar.
+name: Roc
+file_extensions: [roc]
+scope: source.roc
+
+variables:
+  # `$var` mutable locals, `_unused`, `effectful!` functions.
+  ident: '\$?_*[a-z][A-Za-z0-9_]*!?'
+  escape: '\\(?:[\\"''ntbrafv]|\$\{|u\([0-9A-Fa-f]{1,8}\))'
+
+contexts:
+  main:
+    - include: comments
+    - include: strings
+    - include: numbers
+    - include: keywords
+    - include: identifiers
+    - include: operators
+
+  comments:
+    - match: '##.*'
+      scope: comment.line.documentation.roc
+    - match: '#.*'
+      scope: comment.line.number-sign.roc
+
+  strings:
+    - match: '"'
+      scope: punctuation.definition.string.begin.roc
+      push: string
+    # Multiline strings are lines that each start with `\\`.
+    - match: '\\\\'
+      scope: punctuation.definition.string.begin.roc
+      push: multiline_string
+    - match: '''(?:{{escape}}|[^''\\\n])'''
+      scope: constant.character.roc
+
+  string:
+    - meta_scope: string.quoted.double.roc
+    - match: '"'
+      scope: punctuation.definition.string.end.roc
+      pop: true
+    - include: string_content
+
+  multiline_string:
+    - meta_scope: string.unquoted.multiline.roc
+    - match: '\n'
+      pop: true
+    - include: string_content
+
+  string_content:
+    - match: '{{escape}}'
+      scope: constant.character.escape.roc
+    - match: '\$\{'
+      scope: punctuation.section.interpolation.begin.roc
+      push: interpolation
+
+  interpolation:
+    - clear_scopes: 1
+    - meta_scope: meta.interpolation.roc
+    - match: '\}'
+      scope: punctuation.section.interpolation.end.roc
+      pop: true
+    - include: nested_braces
+    - include: main
+
+  # A record inside `${}` must not end the interpolation at its own `}`.
+  nested_braces:
+    - match: '\{'
+      push:
+        - match: '\}'
+          pop: true
+        - include: nested_braces
+        - include: main
+
+  numbers:
+    # An optional type suffix: `42.U8`, `1.5.F32`, `0xFF.U8`.
+    - match: '\b(0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7][0-7_]*|0[bB][01][01_]*|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?)(?:\.([A-Z][A-Za-z0-9_]*))?'
+      captures:
+        1: constant.numeric.roc
+        2: storage.type.numeric.roc
+
+  keywords:
+    # Header keywords are only keywords where a header uses them, so a
+    # variable named `module` or `platform` stays plain.
+    - match: '^\s*(app|module|package|platform|hosted)(?=\s*\[)'
+      captures:
+        1: keyword.other.header.roc
+    - match: '\bplatform(?=\s*")'
+      scope: keyword.other.header.roc
+    - match: '\b(and|or)\b'
+      scope: keyword.operator.word.roc
+    - match: '\b(if|else|match|for|in|while|break|return|var|crash|dbg|expect|import|exposing|as|where)\b(?!!)'
+      scope: keyword.control.roc
+    - match: '\b(True|False)\b'
+      scope: constant.language.roc
+
+  identifiers:
+    # `name = |args| ...` and `name : A -> B` define functions.
+    - match: '^\s*({{ident}})(?=\s*=(?!=)\s*\|)'
+      captures:
+        1: entity.name.function.roc
+    - match: '^\s*({{ident}})(?=\s*:(?![:=])[^#\n]*[-=]>)'
+      captures:
+        1: entity.name.function.roc
+    - match: '{{ident}}(?=\()'
+      scope: variable.function.roc
+    # Consumed so an effectful name's `!` isn't taken for an operator.
+    - match: '{{ident}}'
+    # Types, tags and modules are all capitalised.
+    - match: '\b[A-Z][A-Za-z0-9_]*'
+      scope: storage.type.roc
+
+  operators:
+    - match: '\|>|\?\?|\.\.\.|\.\.[=<]?|->|=>|:=|::|==|!=|<=|>=|//|[-+*/%<>=!?^]'
+      scope: keyword.operator.roc

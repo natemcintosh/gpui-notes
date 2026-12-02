@@ -28,6 +28,15 @@ tags:: fixture, qa
   def greet(name: str) -> None:
       print(f"hello {name}")
   ```
+- Roc, highlighted by our own grammar (`assets/syntaxes`):
+  ```roc
+  ## A doc comment.
+  greet! : Str => {}
+  greet! = |name| {
+      var $count = 42.U8
+      echo!("hello ${name}\n")
+  }
+  ```
 - An unknown language is plain monospace:
   ```nosuchlang
   stays = uncoloured
