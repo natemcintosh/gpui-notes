@@ -355,7 +355,7 @@ mod tests {
         cx.update(|_, cx| cx.update_global::<CurrentPage, _>(|current, _| current.set(None)));
 
         view.update(cx, |view, cx| {
-            view.add_new_day(today.succ_opt().unwrap(), cx)
+            view.add_new_day(today.succ_opt().unwrap(), cx);
         });
 
         assert_eq!(dates(&view, cx), vec![today, today.pred_opt().unwrap()]);
