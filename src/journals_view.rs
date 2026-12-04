@@ -6,15 +6,17 @@
 //! `Page`, so blocks are edited in place and saved through the registry like
 //! any other page, and ends with that day's linked references. Only dates
 //! with a journal on disk are listed (plus today), so scrolling never creates
-//! empty files for the days in between.
+//! empty files for the days in between. When the date changes while the
+//! list is shown, the new day is added on top.
 
 use std::io;
+use std::time::Duration;
 
 use chrono::NaiveDate;
 use gpui::{
     div, point, px, AppContext, BorrowAppContext, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Styled,
-    Subscription, Window,
+    Subscription, Task, Window,
 };
 
 use crate::autoscroll::{self, RevealBounds};
@@ -36,6 +38,10 @@ const LOAD_MORE_MARGIN: Pixels = px(600.);
 /// while today is still short.
 const TODAY_MIN_HEIGHT: Pixels = px(400.);
 
+/// How often to check whether the date has changed. Polling, rather than
+/// sleeping until midnight, copes with suspend and clock changes.
+const NEW_DAY_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
 struct Day {
     date: NaiveDate,
     page: Entity<Page>,
@@ -53,11 +59,19 @@ pub struct JournalsView {
     /// A load or re-check is queued; see `load_more_if_near_end`.
     check_scheduled: bool,
     _current_sub: Subscription,
+    _new_day_check: Task<()>,
 }
 
 impl JournalsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let current_sub = cx.observe_global::<CurrentPage>(Self::refresh_if_shown);
+        let new_day_check = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(NEW_DAY_CHECK_INTERVAL).await;
+            let shown = this.update(cx, |this, cx| this.add_new_day(journal::today(), cx));
+            if shown.is_err() {
+                break;
+            }
+        });
         let mut this = Self {
             today: None,
             days: Vec::new(),
@@ -65,6 +79,7 @@ impl JournalsView {
             scroll: ScrollHandle::new(),
             check_scheduled: false,
             _current_sub: current_sub,
+            _new_day_check: new_day_check,
         };
         this.refresh_if_shown(cx);
         this
@@ -93,23 +108,48 @@ impl JournalsView {
         self.load_more(cx);
     }
 
+    /// Puts `today` on top if the date has rolled over while the list is
+    /// shown. Unlike `refresh_if_shown`'s rebuild, this keeps the loaded days
+    /// and their focus and scroll position, since the user may be mid-edit.
+    /// Like any journal, the new day's file is only written once it has
+    /// content (#71).
+    fn add_new_day(&mut self, today: NaiveDate, cx: &mut Context<Self>) {
+        let rolled_over = self.today.is_some_and(|shown| shown < today);
+        if !rolled_over || !cx.global::<CurrentPage>().is_journals() {
+            return;
+        }
+        self.today = Some(today);
+        if let Some(day) = Self::open_day(today, cx) {
+            self.days.insert(0, day);
+            cx.notify();
+        }
+    }
+
     fn load_more(&mut self, cx: &mut Context<Self>) {
         for _ in 0..DAYS_PER_LOAD {
             let Some(date) = self.pending.pop() else {
                 break;
             };
-            let page = cx.update_global::<PageRegistry, io::Result<Entity<Page>>>(|reg, cx| {
-                reg.open_or_create_journal(date, cx)
-            });
-            match page {
-                Ok(page) => {
-                    let view = cx.new(|cx| OutlineView::embedded(page.clone(), cx));
-                    self.days.push(Day { date, page, view });
-                }
-                Err(err) => errors::report(format!("open journal {date} failed: {err}"), cx),
-            }
+            self.days.extend(Self::open_day(date, cx));
         }
         cx.notify();
+    }
+
+    /// Opens `date`'s journal as an entry of the list, reporting any error.
+    fn open_day(date: NaiveDate, cx: &mut Context<Self>) -> Option<Day> {
+        let page = cx.update_global::<PageRegistry, io::Result<Entity<Page>>>(|reg, cx| {
+            reg.open_or_create_journal(date, cx)
+        });
+        match page {
+            Ok(page) => {
+                let view = cx.new(|cx| OutlineView::embedded(page.clone(), cx));
+                Some(Day { date, page, view })
+            }
+            Err(err) => {
+                errors::report(format!("open journal {date} failed: {err}"), cx);
+                None
+            }
+        }
     }
 
     /// Queues the next batch once the bottom of the list nears the viewport.
@@ -248,6 +288,78 @@ mod tests {
     use crate::{block_view, outline_view, text_input};
     use gpui::{size, TestAppContext};
     use tempfile::TempDir;
+
+    /// A journals list over `root` with today's and yesterday's journals.
+    fn journals_window(
+        root: std::path::PathBuf,
+        cx: &mut TestAppContext,
+    ) -> (Entity<JournalsView>, &mut gpui::VisualTestContext) {
+        let today = journal::today();
+        cx.add_window_view(move |_window, cx| {
+            text_input::bind_keys(cx);
+            block_view::bind_keys(cx);
+            outline_view::bind_keys(cx);
+            let store = NotesStore::new(&root).unwrap();
+            store.write_journal(today, "- today\n").unwrap();
+            store
+                .write_journal(today.pred_opt().unwrap(), "- yesterday\n")
+                .unwrap();
+            cx.set_global(LinkIndex::rebuild_from(&store).unwrap().0);
+            cx.set_global(PageRegistry::new(store));
+            let mut current = CurrentPage::default();
+            current.show_journals();
+            cx.set_global(current);
+            cx.set_global(LastError::default());
+            cx.set_global(NavHistory::default());
+            JournalsView::new(cx)
+        })
+    }
+
+    fn dates(view: &Entity<JournalsView>, cx: &mut gpui::VisualTestContext) -> Vec<NaiveDate> {
+        cx.read(|cx| view.read(cx).pages().map(|(date, _)| date).collect())
+    }
+
+    #[gpui::test]
+    fn a_new_day_goes_on_top_while_shown(cx: &mut TestAppContext) {
+        let tmp = TempDir::new().unwrap();
+        let today = journal::today();
+        let tomorrow = today.succ_opt().unwrap();
+        let (view, cx) = journals_window(tmp.path().to_path_buf(), cx);
+        cx.run_until_parked();
+        let today_view = cx.read(|cx| view.read(cx).days[0].view.clone());
+
+        view.update(cx, |view, cx| view.add_new_day(tomorrow, cx));
+        cx.run_until_parked();
+
+        let yesterday = today.pred_opt().unwrap();
+        assert_eq!(dates(&view, cx), vec![tomorrow, today, yesterday]);
+        let kept = cx.read(|cx| view.read(cx).days[1].view == today_view);
+        assert!(kept, "the loaded days are kept, not rebuilt");
+        let new_day: &'static str = format!("journal-day-{tomorrow}").leak();
+        let old_day: &'static str = format!("journal-day-{today}").leak();
+        let new_top = cx.debug_bounds(new_day).expect("new day painted").top();
+        let old_top = cx.debug_bounds(old_day).expect("old day painted").top();
+        assert!(new_top < old_top, "the new day is drawn above the old one");
+        let file = tmp
+            .path()
+            .join(format!("journals/{}.md", tomorrow.format("%Y_%m_%d")));
+        assert!(!file.exists(), "the new day's file waits for content (#71)");
+    }
+
+    #[gpui::test]
+    fn a_new_day_waits_while_a_page_is_shown(cx: &mut TestAppContext) {
+        let tmp = TempDir::new().unwrap();
+        let today = journal::today();
+        let (view, cx) = journals_window(tmp.path().to_path_buf(), cx);
+        cx.run_until_parked();
+        cx.update(|_, cx| cx.update_global::<CurrentPage, _>(|current, _| current.set(None)));
+
+        view.update(cx, |view, cx| {
+            view.add_new_day(today.succ_opt().unwrap(), cx)
+        });
+
+        assert_eq!(dates(&view, cx), vec![today, today.pred_opt().unwrap()]);
+    }
 
     #[gpui::test]
     fn a_day_lists_references_to_it_from_another_day(cx: &mut TestAppContext) {
