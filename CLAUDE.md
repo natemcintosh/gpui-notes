@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-A Logseq-compatible outliner built on GPUI, the GUI framework behind the Zed editor. GPUI comes from the `zed-industries/zed` Git repository, not crates.io, so the first build compiles a large part of Zed's workspace and takes a long time.
+A Logseq-compatible outliner built on GPUI, the GUI framework behind the Zed editor. GPUI comes from crates.io (`gpui` and `gpui_platform`, developed in the `zed-industries/gpui` repository); the first build compiles its renderer and platform stack, so it takes a while.
 
-`gpui` and `gpui_platform` are pinned to a `rev` in `Cargo.toml` (currently `a701d985`). Do **not** remove the pin casually: upstream moves fast and breaks this crate's API (e.g. `Application::new()` was removed in favor of `gpui_platform::application()`). See the README's "GPUI dependency" section for the bump process.
+`gpui` and `gpui_platform` must stay on the same version in `Cargo.toml` (currently 0.3.0). GPUI is pre-1.0, so minor releases break this crate's API (0.3.0 made `cx.open_window` return a `Task`). Read its `RELEASE_NOTES.md` before bumping, and see the README's "GPUI dependency" section for the bump process.
 
 ## Project management
 
@@ -27,7 +27,7 @@ Prefer a `just` recipe over the overlapping `cargo` command (`just --list`).
 
 ## Testing
 
-Write tests with `#[gpui::test]`, which injects a headless `TestAppContext` (or `VisualTestContext` for a window). `gpui` is also a dev-dependency with the `test-support` feature, on the same git `rev` as the main dependency: keep the two in sync when bumping. `tempfile` (temp notes roots) and `rstest` (parameterized cases) are dev-deps too.
+Write tests with `#[gpui::test]`, which injects a headless `TestAppContext` (or `VisualTestContext` for a window). `gpui` is also a dev-dependency with the `test-support` feature, on the same version as the main dependency: keep the two in sync when bumping. `tempfile` (temp notes roots) and `rstest` (parameterized cases) are dev-deps too.
 
 - **Drive UI through the real event path.** If the production trigger is a mouse click, the test calls `simulate_click` (or `simulate_mouse_down/up`); if it's a keystroke, `simulate_keystrokes`. Calling `window.focus(...)` or a handler directly skips parts of the dispatch path, notably the focus listeners `track_focus` installs, so the test can pass while the real click is broken. That happened with the per-block edit/view toggle. Use `window.focus` only to set up an unrelated precondition. `click_focuses_text_input` and `escape_returns_to_focused_viewing` in `block_view.rs` show the pattern.
 - **Bind keys in the test.** Bindings registered in `main` don't exist headless: call each needed module's `bind_keys(cx)` inside the `add_window_view` closure.
@@ -53,6 +53,6 @@ The lib crate (`src/lib.rs`) holds the modules; `src/main.rs` has `RootView` and
 - **Spell check** covers only the block being edited; rendered blocks are never checked.
 - **Per-machine settings** live in `config::config_dir()` (`~/.config/gpui-notes` on Linux and macOS, `%APPDATA%\gpui-notes` on Windows), never in the notes root. Add a new setting as a `Config` field in `config.toml`, not as a new file. Debug builds ignore `config.toml` (`config::active_config_path()` is `None`), so a dev `cargo run` can't write to the graph an installed copy points at; use `GPUI_NOTES_ROOT` to point it elsewhere. The app writes `config.toml` only through `config::edit`, which edits the user's file in place (comments and all) and never writes one it can't read back.
 - **Colours**: views call the `theme::` functions, which read the active palette. Never cache a colour across renders or hardcode one in a view, or switching themes misses it.
-- `text_input.rs` is ported from Zed's `gpui/examples/input.rs` at the pinned rev; when bumping the rev, diff against that file first.
+- `text_input.rs` is ported from GPUI's `crates/gpui/examples/input.rs` at the version named in its header; when bumping gpui, diff against that file first.
 
 `AGENTS.md` is a symlink to this file — edits here cover both.

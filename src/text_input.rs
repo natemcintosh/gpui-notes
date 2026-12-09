@@ -1,6 +1,6 @@
-// Ported and trimmed from Zed's `crates/gpui/examples/input.rs` at rev a701d985.
-// When bumping the pinned gpui rev (see Cargo.toml), diff against that file
-// first — the IME and Element APIs drift frequently on HEAD.
+// Ported and trimmed from `crates/gpui/examples/input.rs` in zed-industries/gpui
+// at v0.3.0. When bumping gpui (see Cargo.toml), diff against that file
+// first — the IME and Element APIs drift between releases.
 
 use std::{ops::Range, rc::Rc};
 

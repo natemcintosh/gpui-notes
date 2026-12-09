@@ -6,13 +6,13 @@ description = "A Logseq-inspired outliner for plain-markdown notes, built on GPU
 repository = "https://github.com/natemcintosh/gpui-notes"
 
 [dependencies]
-gpui = { git = "https://github.com/zed-industries/zed", rev = "a701d985" }
+gpui = "0.3.0"
 # smallvec is included here for convenience, it is used by gpui when creating
 # components that can have children. uncomment this line or
 # use `cargo add smallvec` to add it to your project
 smallvec = "1.13.2"
 dirs = "5"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 pulldown-cmark = { version = "0.11", default-features = false }
 regex = "1"
 unicode-segmentation = "1.13.2"
@@ -23,17 +23,17 @@ two-face = { version = "0.5.2", default-features = false, features = ["syntect-f
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy", "yaml-load"] }
 toml_edit = "0.25"
 
-# font-kit is required on macOS — without it gpui_macos falls back to a
+# font-kit is required on macOS — without it gpui_platform_macos falls back to a
 # NoopTextSystem and text never paints. See README "GPUI dependency".
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "a701d985", features = ["runtime_shaders", "font-kit"] }
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
 # Sets the Dock icon at runtime: `cargo install` gives a bare binary, not a `.app`.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "a701d985", features = ["wayland"] }
+gpui_platform = { version = "0.3.0", features = ["wayland"] }
 
 [features]
 # Opt-in X11 backend for Linux/FreeBSD. Off by default because it makes the
@@ -42,18 +42,18 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "a701d985
 x11 = ["gpui_platform/x11"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "a701d985" }
+gpui_platform = "0.3.0"
 
 [target."cfg(windows)".build-dependencies]
 winresource = "0.1.34"
 
 [dev-dependencies]
-gpui = { git = "https://github.com/zed-industries/zed", rev = "a701d985", features = ["test-support"] }
+gpui = { version = "0.3.0", features = ["test-support"] }
 rstest = "0.26.1"
 tempfile = "3"
 
 # Prebuilt binaries for `cargo binstall`, published by .github/workflows/release.yml.
-# gpui is a git dependency, so this crate can't go on crates.io; install with
+# This crate isn't published to crates.io; install with
 # `cargo binstall --git https://github.com/natemcintosh/gpui-notes gpui-notes`.
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }-v{ version }{ archive-suffix }"

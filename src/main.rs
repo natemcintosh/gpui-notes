@@ -985,7 +985,7 @@ fn main() {
 
         theme::set(cx.window_appearance().into(), cx);
         let bounds = Bounds::centered(None, size(px(640.0), px(420.0)), cx);
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // Matches the desktop entry name, so GNOME shows its icon.
@@ -1011,8 +1011,12 @@ fn main() {
                 cx.activate(true);
                 cx.new(|_| WindowFrame::new("GPUI Notes", root))
             },
-        )
-        .unwrap();
+        );
+        // Dropping the task would cancel the window. There is no logger, so
+        // panic rather than `detach_and_log_err`, which would leave a
+        // windowless process behind.
+        cx.spawn(async move |_| opening.await.expect("open main window"))
+            .detach();
     });
 }
 

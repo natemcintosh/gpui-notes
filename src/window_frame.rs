@@ -5,8 +5,8 @@
 //! On compositors that honor `zxdg_decoration` (KDE, Sway, Hyprland, X11) GPUI
 //! reports `Decorations::Server` and the wrapper passes the child through
 //! unchanged. On GNOME/Mutter Wayland it falls back to `Decorations::Client`
-//! and we draw our own chrome. Pattern adapted from zed's
-//! `crates/gpui/examples/window_shadow.rs` at the pinned rev.
+//! and we draw our own chrome. Pattern adapted from
+//! `crates/gpui/examples/window_shadow.rs` in zed-industries/gpui at v0.3.0.
 
 use gpui::{
     canvas, div, point, prelude::*, px, Bounds, Context, CursorStyle, Decorations, Entity,

@@ -19,7 +19,7 @@ Not currently planned (may be revisited later): graph view, query blocks, task s
 
 ## Installing
 
-Install or upgrade with either command (`--git` is required because GPUI is a git dependency, so the crate can't be published to crates.io):
+Install or upgrade with either command (`--git` is required because gpui-notes isn't published to crates.io):
 
 ```sh
 # Prebuilt binary via cargo-binstall (https://github.com/cargo-bins/cargo-binstall).
@@ -96,7 +96,7 @@ Or edit them in the app: press `ctrl-,` (`cmd-,` on macOS) or click **auto-corre
 
 ## macOS setup
 
-Building on macOS requires the **full Xcode** plus the **Metal Toolchain** — the Command Line Tools alone are not enough. `gpui_macos` invokes `xcrun metal` at build time to compile its shaders, and that compiler ships only inside Xcode.app, with the Metal Toolchain as an on-demand component.
+Building on macOS requires the **full Xcode** plus the **Metal Toolchain** — the Command Line Tools alone are not enough. `gpui_platform_apple` invokes `xcrun metal` at build time to compile its shaders, and that compiler ships only inside Xcode.app, with the Metal Toolchain as an on-demand component.
 
 One-time setup:
 
@@ -112,16 +112,15 @@ Verify with `xcrun metal --version` — you should see `Apple metal version ...`
 
 ## Windows setup
 
-Build natively with the MSVC Rust toolchain (`stable-x86_64-pc-windows-msvc`). You need the Visual Studio Build Tools ("Desktop development with C++") and a Windows 10/11 SDK: `gpui_windows` compiles its HLSL shaders with the SDK's `fxc.exe` at build time (override its location with `GPUI_FXC_PATH`). WSL is not recommended: WSLg has no hardware Vulkan driver, so GPUI falls back to slower rendering paths.
+Build natively with the MSVC Rust toolchain (`stable-x86_64-pc-windows-msvc`). You need the Visual Studio Build Tools ("Desktop development with C++") and a Windows 10/11 SDK: `gpui_renderer_d3d11` compiles its HLSL shaders with the SDK's `fxc.exe` at build time (override its location with `GPUI_FXC_PATH`). WSL is not recommended: WSLg has no hardware Vulkan driver, so GPUI falls back to slower rendering paths.
 
 ## GPUI dependency
 
-GPUI is not published to crates.io. We depend on it (and `gpui_platform`) directly from the [`zed-industries/zed`](https://github.com/zed-industries/zed) repository. Because that repo is Zed's active development trunk, its API changes without warning — the scaffold emitted by `create-gpui-app` has already drifted from HEAD at least once (e.g. `Application::new()` was removed in favor of `gpui_platform::application()`).
+We depend on the `gpui` and `gpui_platform` crates from crates.io. They're developed in [`zed-industries/gpui`](https://github.com/zed-industries/gpui), which records each release's API changes in [`RELEASE_NOTES.md`](https://github.com/zed-industries/gpui/blob/main/RELEASE_NOTES.md). GPUI is pre-1.0, so a minor release (0.3 → 0.4) can break the API, and it makes no MSRV promise: it tracks the latest stable Rust.
 
-To keep builds reproducible, we **pin both crates to a specific `rev`** in `Cargo.toml`. Rules of the road:
+Rules of the road:
 
-- Never depend on the floating `main` branch. Always use `rev = "..."`.
-- Both `gpui` and `gpui_platform` must share the same `rev`, or Cargo will pull two copies of the Zed workspace.
-- `gpui_platform` is declared per-target so each OS gets the right backend features: `runtime_shaders` + `font-kit` on macOS, `wayland` on Linux/FreeBSD (plus `x11` through this crate's opt-in `x11` feature), none on Windows. The `font-kit` feature is **required on macOS** — without it `gpui_macos` falls back to a `NoopTextSystem` and text shapes but never paints (cursor still renders, so it looks like a styling bug).
-- To bump: pick a new commit from `zed-industries/zed`, update both `rev` values, run `cargo update -p gpui -p gpui_platform`, then `cargo check`. Expect to fix API breakage; check the relevant example in `zed/crates/gpui/examples/` for the current idiomatic usage.
+- Both crates must be on the same version. GPUI's crates require each other's exact version (`=0.3.0`), so mismatched versions fail to resolve.
+- `gpui_platform` is declared per-target so each OS gets the right backend features: `runtime_shaders` + `font-kit` on macOS, `wayland` on Linux/FreeBSD (plus `x11` through this crate's opt-in `x11` feature), none on Windows. The `font-kit` feature is **required on macOS** — without it `gpui_platform_macos` falls back to a `NoopTextSystem` and text shapes but never paints (cursor still renders, so it looks like a styling bug).
+- To bump: read the release notes' **Breaking changes**, set the new version on every `gpui` and `gpui_platform` entry in `Cargo.toml` (including the `gpui` dev-dependency), then run `cargo check` to update `Cargo.lock` and find API breakage. [`crates/gpui/examples/`](https://github.com/zed-industries/gpui/tree/main/crates/gpui/examples) shows current idiomatic usage; diff `input.rs` and `window_shadow.rs` there against the version named at the top of `src/text_input.rs` and `src/window_frame.rs`.
 - Commit the resulting `Cargo.lock` change alongside the `Cargo.toml` bump.
