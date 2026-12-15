@@ -222,7 +222,7 @@ pub fn lower(text: &str, extensions: &[&dyn InlineExtension]) -> Vec<BlockNode> 
                         BlockNode::Heading { level, children },
                     );
                 }
-                TagEnd::BlockQuote => {
+                TagEnd::BlockQuote(_) => {
                     let children = quote_stack.pop().unwrap_or_default();
                     push_block(&mut blocks, &mut quote_stack, BlockNode::Quote(children));
                 }
