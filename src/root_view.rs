@@ -884,7 +884,7 @@ fn display_root(root: &std::path::Path, home: Option<&std::path::Path>) -> Strin
 mod tests {
     use super::*;
     use crate::autocorrect::{self, Autocorrect};
-    use crate::block_view::{self, BlockMode};
+    use crate::block_view;
     use crate::history::NavHistory;
     use crate::journal;
     use crate::outline::BlockId;
@@ -909,20 +909,7 @@ mod tests {
             search::bind_keys(cx);
             goto_word::bind_keys(cx);
             autocorrect::bind_keys(cx);
-            cx.bind_keys([
-                KeyBinding::new("ctrl-s", SavePage, Some("RootView")),
-                KeyBinding::new("ctrl-p", NextPage, Some("RootView")),
-                KeyBinding::new("ctrl-.", JumpToToday, Some("RootView")),
-                KeyBinding::new("ctrl-o", OpenPagePicker, Some("RootView")),
-                KeyBinding::new("ctrl-,", OpenAutocorrect, Some("RootView")),
-                KeyBinding::new("escape", CloseOverlay, Some("RootView")),
-                KeyBinding::new("?", ToggleShortcuts, Some("RootView && !TextInput")),
-                KeyBinding::new("ctrl-/", ToggleShortcuts, None),
-                KeyBinding::new("alt-left", NavigateBack, Some("RootView && !TextInput")),
-                KeyBinding::new("alt-right", NavigateForward, Some("RootView && !TextInput")),
-                KeyBinding::new("ctrl-shift-t", ToggleTheme, Some("RootView")),
-                KeyBinding::new("ctrl-shift-f", OpenSearch, Some("RootView")),
-            ]);
+            super::bind_keys(cx);
             let store = NotesStore::new(&root_dir).unwrap();
             store.write("Home", "- home\n").unwrap();
             store.write("Tagged", "- has #todo\n").unwrap();
@@ -1116,7 +1103,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-/");
+        cx.simulate_keystrokes(cmd!("/"));
         cx.run_until_parked();
         assert!(cx.read(|cx| root.read(cx).overlay().is_shortcuts()));
 
@@ -1174,7 +1161,7 @@ mod tests {
 
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-/");
+        cx.simulate_keystrokes(cmd!("/"));
         cx.run_until_parked();
 
         cx.read(|cx| {
@@ -1283,7 +1270,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_keystrokes(cmd!("o"));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
 
@@ -1328,7 +1315,7 @@ mod tests {
             .write("Deep", "- top\n  - the Needle is here\n- after\n")
             .unwrap();
 
-        cx.simulate_keystrokes("ctrl-shift-f");
+        cx.simulate_keystrokes(cmd!("shift-f"));
         cx.run_until_parked();
         assert!(cx.read(|cx| root.read(cx).overlay().search().is_some()));
         assert_root_in_focus_path(cx, &root);
@@ -1369,7 +1356,7 @@ mod tests {
             });
         });
 
-        cx.simulate_keystrokes("ctrl-shift-f");
+        cx.simulate_keystrokes(cmd!("shift-f"));
         cx.run_until_parked();
         cx.simulate_input("NEEDLE");
         cx.run_until_parked();
@@ -1398,7 +1385,7 @@ mod tests {
         let (root, cx) = mount_root(cx, &tmp);
         assert!(cx.read(|cx| root.read(cx).overlay().is_none()));
 
-        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_keystrokes(cmd!("o"));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
 
@@ -1411,7 +1398,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_keystrokes(cmd!("o"));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
         assert!(cx.read(|cx| root.read(cx).overlay().picker().is_some()));
@@ -1472,7 +1459,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-/");
+        cx.simulate_keystrokes(cmd!("/"));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
 
@@ -1488,12 +1475,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-/");
+        cx.simulate_keystrokes(cmd!("/"));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
         assert!(cx.read(|cx| root.read(cx).overlay().is_shortcuts()));
 
-        cx.simulate_keystrokes("ctrl-/");
+        cx.simulate_keystrokes(cmd!("/"));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
 
@@ -1507,12 +1494,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-/");
+        cx.simulate_keystrokes(cmd!("/"));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
         assert!(cx.read(|cx| root.read(cx).overlay().is_shortcuts()));
 
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
 
@@ -1533,12 +1520,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-/");
+        cx.simulate_keystrokes(cmd!("/"));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
         assert!(cx.read(|cx| root.read(cx).overlay().is_shortcuts()));
 
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
 
@@ -1573,7 +1560,7 @@ mod tests {
             assert!(page.read(cx).dirty(), "precondition: outgoing dirty");
         });
 
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
 
         let on_disk = std::fs::read_to_string(root_path.join("pages").join("Home.md"))
@@ -1601,7 +1588,7 @@ mod tests {
         let mtime_before = std::fs::metadata(&home_path).unwrap().modified().unwrap();
 
         for _ in 0..4 {
-            cx.simulate_keystrokes("ctrl-p");
+            cx.simulate_keystrokes(cmd!("p"));
             cx.run_until_parked();
             cx.read(|cx| {
                 assert!(
@@ -1640,7 +1627,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("-typed");
         cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-s");
+        cx.simulate_keystrokes(cmd!("s"));
         cx.run_until_parked();
 
         let on_disk = std::fs::read_to_string(root_path.join("pages").join("Home.md"))
@@ -1667,7 +1654,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("-typed");
         cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
 
         let on_disk = std::fs::read_to_string(root_path.join("pages").join("Home.md"))
@@ -1686,8 +1673,7 @@ mod tests {
 
     /// End-to-end #42: after mount and after every page switch the first
     /// block is focused but NOT editing. Stray typing must change nothing;
-    /// only an explicit `enter` begins an edit. (Asserted through behavior
-    /// because the bin test crate can't reach the lib's cfg(test) helpers.)
+    /// only an explicit `enter` begins an edit.
     #[gpui::test]
     fn page_switch_lands_focused_not_editing(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().unwrap();
@@ -1704,7 +1690,7 @@ mod tests {
             assert!(!home.read(cx).dirty(), "page untouched by stray typing");
         });
 
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
         let incoming = cx.read(|cx| cx.global::<CurrentPage>().get().unwrap().clone());
         cx.simulate_input("zzz");
@@ -1779,13 +1765,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-/");
+        cx.simulate_keystrokes(cmd!("/"));
         cx.run_until_parked();
         assert!(cx.read(|cx| root.read(cx).overlay().is_shortcuts()));
 
         // Opening the picker over the shortcuts overlay replaces it — the new
         // mutually-exclusive enum guarantees only one overlay at once.
-        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_keystrokes(cmd!("o"));
         cx.run_until_parked();
         assert!(cx.read(|cx| root.read(cx).overlay().picker().is_some()));
 
@@ -1816,7 +1802,7 @@ mod tests {
             assert!(page.read(cx).dirty());
         });
 
-        cx.simulate_keystrokes("ctrl-s");
+        cx.simulate_keystrokes(cmd!("s"));
         cx.run_until_parked();
 
         cx.read(|cx| {
@@ -1845,7 +1831,7 @@ mod tests {
             assert!(page.read(cx).dirty());
         });
 
-        cx.simulate_keystrokes("ctrl-s");
+        cx.simulate_keystrokes(cmd!("s"));
         cx.run_until_parked();
 
         cx.read(|cx| {
@@ -1879,7 +1865,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("-typed");
         cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-s");
+        cx.simulate_keystrokes(cmd!("s"));
         cx.run_until_parked();
 
         cx.read(|cx| {
@@ -1942,7 +1928,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
         assert_eq!(current_page_name(cx), "Tagged");
 
@@ -1957,7 +1943,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (_root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
         cx.simulate_keystrokes("alt-left");
         cx.run_until_parked();
@@ -1993,14 +1979,14 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (_root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
         cx.simulate_keystrokes("alt-left");
         cx.run_until_parked();
         assert_eq!(current_page_name(cx), "Home");
 
         // A fresh navigation while Tagged sits on the forward stack.
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
         assert_eq!(current_page_name(cx), "Journals");
 
@@ -2021,7 +2007,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (_root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
         assert_eq!(current_page_name(cx), "Tagged");
 
@@ -2049,7 +2035,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (_root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
         assert_eq!(current_page_name(cx), "Journals");
 
@@ -2069,7 +2055,7 @@ mod tests {
 
         // Navigate first so the back stack is non-empty: a suppressed
         // `NavigateBack` and an inert one are indistinguishable otherwise.
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
         assert_eq!(current_page_name(cx), "Tagged");
 
@@ -2136,7 +2122,7 @@ mod tests {
         let newer = write_journal(&tmp, 2, 1);
         let (root, cx) = mount_root(cx, &tmp);
 
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
         assert_root_in_focus_path(cx, &root);
 
@@ -2159,7 +2145,7 @@ mod tests {
             write_journal(&tmp, days_ago, 80);
         }
         let (root, cx) = mount_root(cx, &tmp);
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
         assert_eq!(
             loaded_journal_dates(&root, cx).len(),
@@ -2194,10 +2180,10 @@ mod tests {
             write_journal(&tmp, days_ago, 80);
         }
         let (root, cx) = mount_root(cx, &tmp);
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
 
-        for open in ["ctrl-/", "ctrl-o"] {
+        for open in [cmd!("/"), cmd!("o")] {
             cx.simulate_keystrokes(open);
             cx.run_until_parked();
             let viewport = cx.update(|window, _| window.viewport_size());
@@ -2229,7 +2215,7 @@ mod tests {
             write_journal(&tmp, days_ago, 1);
         }
         let (root, cx) = mount_root(cx, &tmp);
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
         assert_eq!(loaded_journal_dates(&root, cx).len(), 7);
     }
@@ -2242,7 +2228,7 @@ mod tests {
         let today = write_journal(&tmp, 0, 12);
         let (root, cx) = mount_root(cx, &tmp);
         cx.simulate_resize(gpui::size(px(600.), px(300.)));
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
         let target = cx.read(|cx| {
             let journals = root.read(cx).journals.read(cx);
@@ -2290,7 +2276,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let yesterday = write_journal(&tmp, 1, 1);
         let (root, cx) = mount_root(cx, &tmp);
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
 
         cx.update(|_, cx| {
@@ -2306,7 +2292,7 @@ mod tests {
             page.update(cx, |page, cx| page.set_block_text(first, "edited", cx));
         });
 
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
 
         let file = tmp
@@ -2319,9 +2305,9 @@ mod tests {
     fn back_returns_to_journals_mode(cx: &mut TestAppContext) {
         let tmp = tempfile::tempdir().unwrap();
         let (_root, cx) = mount_root(cx, &tmp);
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-p");
+        cx.simulate_keystrokes(cmd!("p"));
         cx.run_until_parked();
         assert_ne!(current_page_name(cx), "Journals");
 
@@ -2337,12 +2323,12 @@ mod tests {
         assert_eq!(theme::current(), theme::Theme::SolarizedDark);
         let dark_bg = theme::window_bg();
 
-        cx.simulate_keystrokes("ctrl-shift-t");
+        cx.simulate_keystrokes(cmd!("shift-t"));
         cx.run_until_parked();
         assert_eq!(theme::current(), theme::Theme::SolarizedLight);
         assert_ne!(theme::window_bg(), dark_bg);
 
-        cx.simulate_keystrokes("ctrl-shift-t");
+        cx.simulate_keystrokes(cmd!("shift-t"));
         cx.run_until_parked();
         assert_eq!(theme::current(), theme::Theme::SolarizedDark);
         assert_eq!(theme::window_bg(), dark_bg);
@@ -2370,10 +2356,10 @@ mod tests {
             let page = page.read(cx);
             let view = page.view().read(cx);
             page.outline().roots.iter().find_map(|block| {
-                let BlockMode::Editing { input, .. } = view.block_view(block.id)?.read(cx).mode()
-                else {
-                    return None;
-                };
+                let input = view
+                    .block_view(block.id)?
+                    .read(cx)
+                    .input_entity_for_test()?;
                 let input = input.read(cx);
                 Some((
                     input.content().to_string(),
@@ -2618,7 +2604,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         write_zoom_notes(&tmp);
         let (_root, cx) = mount_root(cx, &tmp);
-        cx.simulate_keystrokes("ctrl-.");
+        cx.simulate_keystrokes(cmd!("."));
         cx.run_until_parked();
         let today = crate::journal::today();
         let journal = cx.read(|cx| {
