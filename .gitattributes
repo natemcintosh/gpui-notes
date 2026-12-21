@@ -1,0 +1,2 @@
+# LF on Windows too: tests/kitchen_sink.rs compares its fixture byte for byte.
+* text=auto eol=lf
