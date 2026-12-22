@@ -153,6 +153,7 @@ fn main() {
                     })
                     .detach();
                 let root = cx.new(RootView::new);
+                root.update(cx, |_, cx| RootView::refresh_on_activation(window, cx));
                 root.update(cx, |view, cx| view.park_focus(window, cx));
                 cx.activate(true);
                 cx.new(|_| WindowFrame::new("GPUI Notes", root))

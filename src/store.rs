@@ -1,10 +1,13 @@
 use chrono::NaiveDate;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::config::{self, Config};
+use crate::source::NoteSource;
 
 const PAGES_DIR: &str = "pages";
 const JOURNALS_DIR: &str = "journals";
@@ -14,6 +17,14 @@ const JOURNAL_DATE_FMT: &str = "%Y_%m_%d";
 
 pub struct NotesStore {
     root: PathBuf,
+}
+
+/// Tells whether a file has been written since it was last looked at, without
+/// reading it. The size is there for filesystems with coarse timestamps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    modified: SystemTime,
+    len: u64,
 }
 
 impl NotesStore {
@@ -130,6 +141,30 @@ impl NotesStore {
         }
         dates.sort();
         Ok(dates)
+    }
+
+    /// The current stamp of every page and journal file.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the pages or journals directory cannot be read.
+    pub fn stamps(&self) -> io::Result<HashMap<NoteSource, FileStamp>> {
+        let pages = self.list()?.into_iter().filter_map(|name| {
+            let path = self.page_path(&name).ok()?;
+            Some((NoteSource::Page(name.into()), path))
+        });
+        let journals = self
+            .list_journals()?
+            .into_iter()
+            .map(|date| (NoteSource::Journal(date), self.journal_path(date)));
+        Ok(pages
+            .chain(journals)
+            .filter_map(|(source, path)| {
+                let file = fs::metadata(path).ok()?;
+                let modified = file.modified().ok()?;
+                let len = file.len();
+                Some((source, FileStamp { modified, len }))
+            })
+            .collect())
     }
 
     #[must_use]

@@ -157,7 +157,15 @@ impl LinkIndex {
         Ok((index, skipped))
     }
 
-    fn reindex_outline(&mut self, source: &NoteSource, outline: &Outline) {
+    /// Drops `source`, whose file is gone.
+    pub(crate) fn forget(&mut self, source: &NoteSource) {
+        self.remove_links(source);
+        if let NoteSource::Page(name) = source {
+            self.pages.remove(&page_key(name));
+        }
+    }
+
+    fn remove_links(&mut self, source: &NoteSource) {
         // The forward map identifies exactly which reverse entries can contain
         // this source, avoiding a sweep over unrelated targets.
         if let Some(old_targets) = self.forward.remove(source) {
@@ -172,7 +180,10 @@ impl LinkIndex {
                 }
             }
         }
+    }
 
+    pub(crate) fn reindex_outline(&mut self, source: &NoteSource, outline: &Outline) {
+        self.remove_links(source);
         let mut targets = HashSet::new();
         for block in outline.preorder() {
             for target in page_links_in_text(&block.text) {

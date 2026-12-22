@@ -6,10 +6,11 @@ use chrono::{Local, NaiveDate};
 use gpui::{App, AppContext, BorrowAppContext, Entity, EntityId, Global, SharedString, Task};
 
 use crate::errors;
+use crate::outline::Outline;
 use crate::page::Page;
-use crate::page_links;
+use crate::page_links::{self, LinkIndex};
 use crate::source::{source_label, NoteSource};
-use crate::store::NotesStore;
+use crate::store::{FileStamp, NotesStore};
 
 pub struct PageRegistry {
     store: NotesStore,
@@ -22,6 +23,8 @@ pub struct PageRegistry {
     /// the file no longer matching knows it was changed outside the app
     /// (Logseq, Syncthing) and keeps that version as a conflict copy (#65).
     on_disk: HashMap<NoteSource, String>,
+    /// Every note file, open or not, as of the last `refresh`.
+    stamps: HashMap<NoteSource, FileStamp>,
 }
 
 impl Global for PageRegistry {}
@@ -29,10 +32,13 @@ impl Global for PageRegistry {}
 impl PageRegistry {
     #[must_use]
     pub fn new(store: NotesStore) -> Self {
+        // An unreadable directory shows up as an error at the first refresh.
+        let stamps = store.stamps().unwrap_or_default();
         Self {
             store,
             open: HashMap::new(),
             on_disk: HashMap::new(),
+            stamps,
         }
     }
 
@@ -220,6 +226,51 @@ impl PageRegistry {
         Ok(())
     }
 
+    /// Catches up with notes changed outside the app (Logseq, Syncthing)
+    /// since the last call, or since startup: open pages show the new text,
+    /// and the link index follows files that were changed, added or removed.
+    ///
+    /// A page with unsaved edits is left alone, as its save keeps the outside
+    /// version as a conflict copy. One whose file is gone stays open as it
+    /// was, and gets its file back if it is edited.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the pages or journals directory cannot be read.
+    pub fn refresh(&mut self, cx: &mut App) -> io::Result<()> {
+        let stamps = self.store.stamps()?;
+        let before = std::mem::replace(&mut self.stamps, stamps);
+        // Before indexing the changed files: a page renamed only in case is
+        // both removed and added, under the same index key.
+        for source in before.keys().filter(|s| !self.stamps.contains_key(s)) {
+            update_link_index(cx, |index| index.forget(source));
+        }
+        for (source, stamp) in &self.stamps {
+            if before.get(source) == Some(stamp) {
+                continue;
+            }
+            let body = match self.read_source(source) {
+                Ok(body) => body,
+                Err(err) => {
+                    errors::report(format!("re-read {}: {err}", source_label(source)), cx);
+                    continue;
+                }
+            };
+            let Some(page) = self.open.get(source) else {
+                let outline = Outline::parse(&body);
+                update_link_index(cx, |index| index.reindex_outline(source, &outline));
+                continue;
+            };
+            // Saves made here change the stamp too, but not `on_disk`.
+            if page.read(cx).dirty() || self.on_disk.get(source) == Some(&body) {
+                continue;
+            }
+            page.update(cx, |page, cx| page.reload(&body, cx));
+            page_links::reindex_global_for_page(page, source, cx);
+            self.on_disk.insert(source.clone(), body);
+        }
+        Ok(())
+    }
+
     /// Reverse lookup: the cache key under which `page`'s entity was opened.
     /// The map is small (open pages only), so a linear scan is fine.
     fn key_for(&self, page: &Entity<Page>) -> Option<NoteSource> {
@@ -281,6 +332,13 @@ impl PageRegistry {
             .detach();
         self.open.insert(key, page.clone());
         page
+    }
+}
+
+/// Tests that don't need the index leave it unset.
+fn update_link_index(cx: &mut App, update: impl FnOnce(&mut LinkIndex)) {
+    if cx.has_global::<LinkIndex>() {
+        cx.update_global::<LinkIndex, _>(|index, _| update(index));
     }
 }
 
@@ -972,5 +1030,125 @@ mod tests {
             reg.save(&page, cx).unwrap();
         });
         assert_eq!(conflict_copies(&store), Vec::new());
+    }
+
+    #[gpui::test]
+    fn refresh_shows_an_outside_change_in_an_open_page(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = make_store(&tmp);
+        store.write("foo", "- original\n").unwrap();
+        cx.update(|cx| {
+            let mut reg = PageRegistry::new(make_store(&tmp));
+            let foo = reg.open("foo", cx).unwrap();
+            let blank = reg.open_or_create("bar", cx).unwrap();
+            store.write("foo", "- from logseq\n").unwrap();
+            store.write("bar", "- also new\n").unwrap();
+
+            reg.refresh(cx).unwrap();
+
+            assert_eq!(foo.read(cx).outline().serialize(), "- from logseq\n");
+            assert_eq!(blank.read(cx).outline().serialize(), "- also new\n");
+            assert!(!foo.read(cx).dirty());
+
+            // The reloaded text is what the next save builds on.
+            let first = foo.read(cx).outline().roots[0].id;
+            foo.update(cx, |p, cx| p.set_block_text(first, "edited", cx));
+            reg.save(&foo, cx).unwrap();
+            assert_eq!(store.read("foo").unwrap(), "- edited\n");
+        });
+        assert_eq!(conflict_copies(&store), Vec::new());
+    }
+
+    #[gpui::test]
+    fn refresh_leaves_unsaved_edits_for_the_save_to_sort_out(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = make_store(&tmp);
+        store.write("foo", "- original\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::errors::LastError::default());
+            let mut reg = PageRegistry::new(make_store(&tmp));
+            let page = reg.open("foo", cx).unwrap();
+            page.update(cx, |p, cx| p.set_body_for_test("from here", cx));
+            store.write("foo", "- from logseq\n").unwrap();
+
+            reg.refresh(cx).unwrap();
+            assert_eq!(page.read(cx).outline().serialize(), "- from here\n");
+
+            reg.save(&page, cx).unwrap();
+        });
+        assert_eq!(store.read("foo").unwrap(), "- from here\n");
+        let copies = conflict_copies(&store);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_eq!(copies[0].1, "- from logseq\n");
+    }
+
+    #[gpui::test]
+    fn refresh_after_a_save_keeps_undo(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = make_store(&tmp);
+        store.write("foo", "- original\n").unwrap();
+        cx.update(|cx| {
+            let mut reg = PageRegistry::new(store);
+            let page = reg.open("foo", cx).unwrap();
+            let first = page.read(cx).outline().roots[0].id;
+            page.update(cx, |p, cx| p.set_block_text(first, "edited", cx));
+            reg.save(&page, cx).unwrap();
+
+            reg.refresh(cx).unwrap();
+
+            assert_eq!(page.update(cx, Page::undo), Some(first));
+        });
+    }
+
+    #[gpui::test]
+    fn refresh_keeps_an_open_page_whose_file_is_gone(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = make_store(&tmp);
+        store.write("foo", "- original\n").unwrap();
+        cx.update(|cx| {
+            let mut reg = PageRegistry::new(make_store(&tmp));
+            let page = reg.open("foo", cx).unwrap();
+            store.delete("foo").unwrap();
+
+            reg.refresh(cx).unwrap();
+            reg.save_all(cx).unwrap();
+
+            assert_eq!(page.read(cx).outline().serialize(), "- original\n");
+        });
+        assert!(!store.exists("foo"), "nothing was edited, so it stays gone");
+    }
+
+    #[gpui::test]
+    fn refresh_updates_the_link_index_for_unopened_notes(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = make_store(&tmp);
+        let date = NaiveDate::from_ymd_opt(2026, 7, 13).unwrap();
+        store.write("changed", "- [[Before]]\n").unwrap();
+        store.write("removed", "- [[Before]]\n").unwrap();
+        store.write("Recased", "- x\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(LinkIndex::rebuild_from(&store).unwrap().0);
+            let mut reg = PageRegistry::new(make_store(&tmp));
+            store.write("changed", "- now [[After]]\n").unwrap();
+            store.write_journal(date, "- [[After]]\n").unwrap();
+            store.delete("removed").unwrap();
+            store.delete("Recased").unwrap();
+            store.write("recased", "- x\n").unwrap();
+
+            reg.refresh(cx).unwrap();
+
+            let index = cx.global::<LinkIndex>();
+            assert!(index.backlinks("Before").is_empty());
+            let after: Vec<_> = index.backlinks("After").iter().cloned().collect();
+            assert_eq!(
+                after,
+                [
+                    NoteSource::Page("changed".into()),
+                    NoteSource::Journal(date)
+                ]
+            );
+            assert!(!index.page_exists("removed"));
+            assert_eq!(index.page_names(), ["After", "changed", "recased"]);
+        });
     }
 }

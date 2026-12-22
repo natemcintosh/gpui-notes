@@ -252,6 +252,30 @@ impl Outline {
         Outline { preamble, roots }
     }
 
+    /// Takes over ids and folds from `old`, an earlier version of this
+    /// outline, so focus, zoom and mounted views survive a reload. Siblings
+    /// pair up from the end while their text agrees, and the rest in order
+    /// from the start, so a block reworded in place is still the same block.
+    pub fn adopt_ids(&mut self, old: &Self) {
+        fn adopt(old: &[Block], new: &mut [Block]) {
+            let same_tail = old
+                .iter()
+                .rev()
+                .zip(new.iter().rev())
+                .take_while(|(old, new)| old.text == new.text)
+                .count();
+            let (old_head, old_tail) = old.split_at(old.len() - same_tail);
+            let (new_head, new_tail) = new.split_at_mut(new.len() - same_tail);
+            let head = old_head.iter().zip(new_head);
+            for (old, new) in head.chain(old_tail.iter().zip(new_tail)) {
+                new.id = old.id;
+                new.collapsed = old.collapsed;
+                adopt(&old.children, &mut new.children);
+            }
+        }
+        adopt(&old.roots, &mut self.roots);
+    }
+
     /// Re-parses one block's text the way a reload would. A line in it that
     /// looks like a bullet (outside a fence) can only be stored as a child
     /// block, so it becomes one now, ahead of the block's existing children as
@@ -667,6 +691,43 @@ mod tests {
     fn tab_indent_counts_as_two_spaces() {
         let o = Outline::parse("- a\n\t- b\n");
         assert_eq!(o.roots[0].children[0].text, "b");
+    }
+
+    /// `kept` is, for each block of `new`, the block of `old` it carries on
+    /// from, both counted in document order.
+    #[rstest]
+    #[case::unchanged("- a\n  - b\n", "- a\n  - b\n", &[Some(0), Some(1)])]
+    #[case::reworded("- a\n- b\n- c\n", "- a\n- B\n- c\n", &[Some(0), Some(1), Some(2)])]
+    #[case::inserted("- a\n- c\n", "- a\n- b\n- c\n", &[Some(0), None, Some(1)])]
+    #[case::removed("- a\n- b\n- c\n", "- a\n- c\n", &[Some(0), Some(2)])]
+    #[case::appended("- a\n", "- a\n- b\n", &[Some(0), None])]
+    #[case::nested("- a\n  - kid\n- z\n", "- a\n  - new\n  - kid\n- z\n", &[Some(0), None, Some(1), Some(2)])]
+    #[case::emptied("- a\n- b\n", "", &[])]
+    fn adopt_ids_matches_blocks(
+        #[case] old: &str,
+        #[case] new: &str,
+        #[case] kept: &[Option<usize>],
+    ) {
+        let old = Outline::parse(old);
+        let mut new = Outline::parse(new);
+        let text = new.serialize();
+        new.adopt_ids(&old);
+        let old_ids = ids(&old);
+        let from: Vec<Option<usize>> = ids(&new)
+            .iter()
+            .map(|id| old_ids.iter().position(|old| old == id))
+            .collect();
+        assert_eq!(from, kept);
+        assert_eq!(new.serialize(), text, "only ids and folds are taken over");
+    }
+
+    #[test]
+    fn adopt_ids_keeps_folds() {
+        let mut old = Outline::parse("- a\n  - b\n");
+        assert!(old.toggle_collapse(old.roots[0].id));
+        let mut new = Outline::parse("- a\n  - b\n  - c\n");
+        new.adopt_ids(&old);
+        assert!(new.roots[0].collapsed);
     }
 
     #[test]

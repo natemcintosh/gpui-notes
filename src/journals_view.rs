@@ -7,7 +7,8 @@
 //! any other page, and ends with that day's linked references. Only dates
 //! with a journal on disk are listed (plus today), so scrolling never creates
 //! empty files for the days in between. When the date changes while the
-//! list is shown, the new day is added on top.
+//! list is shown, the new day is added on top, and journals that arrive from
+//! another machine join it where they belong.
 
 use std::io;
 use std::time::Duration;
@@ -94,14 +95,7 @@ impl JournalsView {
             return;
         }
         self.today = Some(today);
-        let on_disk = cx
-            .global::<PageRegistry>()
-            .list_journals()
-            .unwrap_or_else(|err| {
-                errors::report(format!("list journals failed: {err}"), cx);
-                Vec::new()
-            });
-        self.pending = journal::journal_dates_desc(on_disk, today);
+        self.pending = Self::dates_on_disk(today, cx);
         self.pending.reverse();
         self.days.clear();
         self.scroll.set_offset(point(px(0.), px(0.)));
@@ -123,6 +117,40 @@ impl JournalsView {
             self.days.insert(0, day);
             cx.notify();
         }
+    }
+
+    /// Adds journals that appeared on disk since the list was built, such as
+    /// yesterday's arriving from another machine. Like `add_new_day`, this
+    /// keeps the loaded days.
+    pub fn add_outside_days(&mut self, cx: &mut Context<Self>) {
+        let (Some(today), Some(oldest)) = (self.today, self.days.last().map(|day| day.date)) else {
+            return;
+        };
+        let mut dates = Self::dates_on_disk(today, cx);
+        let shown = dates.partition_point(|date| *date >= oldest);
+        self.pending = dates.split_off(shown);
+        self.pending.reverse();
+        for date in dates {
+            let at = self.days.partition_point(|day| day.date > date);
+            if self.days.get(at).is_none_or(|day| day.date != date) {
+                if let Some(day) = Self::open_day(date, cx) {
+                    self.days.insert(at, day);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The dates to list, newest first; see `journal::journal_dates_desc`.
+    fn dates_on_disk(today: NaiveDate, cx: &mut Context<Self>) -> Vec<NaiveDate> {
+        let on_disk = cx
+            .global::<PageRegistry>()
+            .list_journals()
+            .unwrap_or_else(|err| {
+                errors::report(format!("list journals failed: {err}"), cx);
+                Vec::new()
+            });
+        journal::journal_dates_desc(on_disk, today)
     }
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
@@ -344,6 +372,33 @@ mod tests {
             .path()
             .join(format!("journals/{}.md", tomorrow.format("%Y_%m_%d")));
         assert!(!file.exists(), "the new day's file waits for content (#71)");
+    }
+
+    #[gpui::test]
+    fn journals_added_outside_the_app_join_the_list_in_order(cx: &mut TestAppContext) {
+        let tmp = TempDir::new().unwrap();
+        let store = NotesStore::new(tmp.path()).unwrap();
+        let today = journal::today();
+        let days_ago = |n| today - chrono::Days::new(n);
+        let (view, cx) = journals_window(tmp.path().to_path_buf(), cx);
+        cx.run_until_parked();
+        let today_view = cx.read(|cx| view.read(cx).days[0].view.clone());
+
+        // Older than every loaded day, so it is left to load on scroll.
+        store.write_journal(days_ago(3), "- older\n").unwrap();
+        view.update(cx, JournalsView::add_outside_days);
+        cx.run_until_parked();
+        assert_eq!(dates(&view, cx), [today, days_ago(1), days_ago(3)]);
+
+        store.write_journal(days_ago(2), "- between\n").unwrap();
+        view.update(cx, JournalsView::add_outside_days);
+        cx.run_until_parked();
+        assert_eq!(
+            dates(&view, cx),
+            [today, days_ago(1), days_ago(2), days_ago(3)]
+        );
+        let kept = cx.read(|cx| view.read(cx).days[0].view == today_view);
+        assert!(kept, "the loaded days are kept, not rebuilt");
     }
 
     #[gpui::test]

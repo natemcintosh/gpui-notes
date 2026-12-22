@@ -22,7 +22,7 @@ use crate::assets::{self, ImagePaste};
 use crate::block_render::{render_block, theme};
 use crate::goto_word::{self, JumpSource};
 use crate::outline::{self, BlockId, Outline};
-use crate::page::Page;
+use crate::page::{Page, PageEvent};
 use crate::page_completion::{self, CompletionState};
 use crate::page_links::{LinkIndex, PageLinkExt};
 use crate::text_input::{
@@ -88,6 +88,8 @@ pub enum BlockMode {
         /// notifies without changing the text, and moving out of `[[foo`
         /// must close the popup.
         _on_input_notify: Subscription,
+        /// Drops on edit exit. Fires when the page is replaced from disk.
+        _on_reload: Subscription,
     },
 }
 
@@ -298,6 +300,15 @@ impl BlockView {
         let on_input_notify = cx.observe(&input, |this, input, cx| {
             this.refresh_completion(&input, cx);
         });
+        let page = self.page.clone();
+        let on_reload = cx.subscribe_in(&page, window, |this, _, event, window, cx| {
+            // Not `end_editing`: the editor holds the text from before the
+            // outside change, and flushing it would write that back.
+            if matches!(event, PageEvent::Reloaded) && this.take_input_on_exit().is_some() {
+                window.focus(&this.focus_handle, cx);
+                cx.notify();
+            }
+        });
         window.focus(&input_focus, cx);
         self.mode = BlockMode::Editing {
             input,
@@ -305,6 +316,7 @@ impl BlockView {
             _on_blur: on_blur,
             _on_event: on_event,
             _on_input_notify: on_input_notify,
+            _on_reload: on_reload,
         };
         cx.notify();
     }
@@ -926,6 +938,31 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         (page, bv, cx)
+    }
+
+    /// The editor holds the old text, so neither leaving it nor typing on may
+    /// write that over what was just loaded.
+    #[gpui::test]
+    fn a_reload_ends_the_edit_without_flushing_it(cx: &mut TestAppContext) {
+        let (page, bv, cx) = mount(cx, "- old\n");
+        focus_block(cx, &bv);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.read(|cx| bv.read(cx).is_editing()));
+
+        page.update(cx, |p, cx| p.reload("- from logseq\n", cx));
+        cx.run_until_parked();
+        cx.simulate_input("typed");
+        cx.run_until_parked();
+
+        cx.read(|cx| {
+            assert!(!bv.read(cx).is_editing());
+            let page = page.read(cx);
+            assert_eq!(page.outline().serialize(), "- from logseq\n");
+            assert!(!page.dirty());
+        });
+        let focused = cx.update(|window, cx| bv.read(cx).holds_focus(window, cx));
+        assert!(focused, "the block stays focused, as after Escape");
     }
 
     fn block_text(cx: &mut gpui::VisualTestContext, bv: &Entity<BlockView>) -> String {

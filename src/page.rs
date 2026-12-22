@@ -6,6 +6,8 @@ use crate::outline_view::OutlineView;
 #[derive(Debug, Clone)]
 pub enum PageEvent {
     Saved,
+    /// The outline was replaced from disk; see `Page::reload`.
+    Reloaded,
 }
 
 /// Undo steps kept per page. Each holds a copy of the whole outline, and
@@ -40,15 +42,21 @@ struct Snapshot {
 
 impl EventEmitter<PageEvent> for Page {}
 
+/// Parses a file's text into an outline to show. A block-based view needs at
+/// least one block to be usable. Seeding with an empty block on an empty file
+/// does not mark the page dirty: the save path only writes when the user
+/// actually edits.
+fn parse_body(body: &str) -> Outline {
+    let mut outline = Outline::parse(body);
+    if outline.roots.is_empty() {
+        outline.roots.push(Block::new(""));
+    }
+    outline
+}
+
 impl Page {
     pub fn new(name: SharedString, body: &str, cx: &mut Context<Self>) -> Self {
-        let mut outline = Outline::parse(body);
-        // A block-based view needs at least one block to be usable. Seeding
-        // with an empty block on an empty file does not mark the page dirty:
-        // the save path only writes when the user actually edits.
-        if outline.roots.is_empty() {
-            outline.roots.push(Block::new(""));
-        }
+        let outline = parse_body(body);
         let page = cx.entity();
         let view = cx.new(|cx| OutlineView::new(page, cx));
         Self {
@@ -347,6 +355,22 @@ impl Page {
         cx.emit(PageEvent::Saved);
     }
 
+    /// Shows `body`, the file's text after a change made outside the app.
+    /// Only for a page with no unsaved edits, which this would discard.
+    ///
+    /// Undo starts over: the recorded outlines predate the outside change, so
+    /// stepping back to one would quietly save over it.
+    pub fn reload(&mut self, body: &str, cx: &mut Context<Self>) {
+        let mut outline = parse_body(body);
+        outline.adopt_ids(&self.outline);
+        self.outline = outline;
+        self.undo.clear();
+        self.redo.clear();
+        self.typing = None;
+        cx.emit(PageEvent::Reloaded);
+        cx.notify();
+    }
+
     /// Test helper that replaces the outline with a single root block whose
     /// text is `text`. Marks the page dirty so save paths fire.
     #[cfg(test)]
@@ -386,6 +410,24 @@ mod tests {
             assert_eq!(p.outline().roots.len(), 2);
             assert_eq!(p.body().as_ref(), "- hi\n- there\n");
             assert!(!p.dirty());
+        });
+    }
+
+    /// An undo step from before the outside change would save over it.
+    #[gpui::test]
+    fn reload_shows_the_new_text_and_starts_undo_over(cx: &mut TestAppContext) {
+        let page = cx.new(|cx| Page::new("foo".into(), "- hi\n", cx));
+        page.update(cx, |p, cx| {
+            let first_id = p.outline().roots[0].id;
+            p.set_block_text(first_id, "hello", cx);
+            p.mark_saved(cx);
+
+            p.reload("- hello\n- from logseq\n", cx);
+
+            assert_eq!(p.outline().serialize(), "- hello\n- from logseq\n");
+            assert_eq!(p.outline().roots[0].id, first_id);
+            assert!(!p.dirty());
+            assert_eq!(p.undo(cx), None);
         });
     }
 

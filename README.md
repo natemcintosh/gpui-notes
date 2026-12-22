@@ -82,6 +82,10 @@ notes_root = "~/logseq"
 
 The same directory also holds `dictionary.txt`, the words added with "Add to dictionary".
 
+### Using Logseq or file sync alongside
+
+The app picks up notes that were changed, added or removed outside it whenever you switch back to its window. If a page was changed both outside and here, the app's version is saved and the outside one is kept beside it, as `<name> (conflict <date and time>)`.
+
 ### Auto-correct
 
 Auto-correct does nothing until you add rules. Each rule replaces a typo once you finish the word (type a space, punctuation or Enter after it). Matching is case-sensitive, and code, links and URLs are left alone. Add rules under `[autocorrect]` in `config.toml`, one `typo = "replacement"` per line (quote keys that contain symbols):

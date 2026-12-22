@@ -192,6 +192,30 @@ impl RootView {
         }
     }
 
+    /// Picks up notes changed on disk by Logseq or Syncthing whenever the
+    /// window is switched back to.
+    pub fn refresh_on_activation(window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.refresh_from_disk(cx);
+            }
+        })
+        .detach();
+        // The focused block may be one that is gone from the new text.
+        // Deferred, since focus set while drawing doesn't schedule a redraw.
+        cx.on_focus_lost(window, |_, window, cx| {
+            cx.defer_in(window, |this, window, cx| this.park_focus(window, cx));
+        })
+        .detach();
+    }
+
+    fn refresh_from_disk(&mut self, cx: &mut Context<Self>) {
+        match cx.update_global::<PageRegistry, _>(|reg, cx| reg.refresh(cx)) {
+            Ok(()) => self.journals.update(cx, JournalsView::add_outside_days),
+            Err(err) => errors::report(format!("check for changed notes: {err}"), cx),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn overlay(&self) -> &OverlayMode {
         &self.overlay
@@ -926,7 +950,10 @@ mod tests {
         });
         vcx.update(|window, cx| {
             window.activate_window();
-            root.update(cx, |view, cx| view.park_focus(window, cx));
+            root.update(cx, |view, cx| {
+                RootView::refresh_on_activation(window, cx);
+                view.park_focus(window, cx);
+            });
         });
         vcx.run_until_parked();
         (root, vcx)
@@ -1669,6 +1696,95 @@ mod tests {
                 "outgoing page must be persisted, not left dirty",
             );
         });
+    }
+
+    /// Leaves the window long enough for the autosave, has `outside` change
+    /// the notes, and comes back.
+    fn switch_away_and_back(cx: &mut VisualTestContext, outside: impl FnOnce()) {
+        cx.deactivate_window();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(5));
+        cx.run_until_parked();
+        outside();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    }
+
+    /// Mid-edit on purpose: the text typed before switching away, the outside
+    /// change and the text typed afterwards must all end up in the file.
+    #[gpui::test]
+    fn switching_back_picks_up_outside_changes(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, cx) = mount_root(cx, &tmp);
+        let store = NotesStore::new(tmp.path()).unwrap();
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("-typed");
+
+        switch_away_and_back(cx, || {
+            assert_eq!(store.read("Home").unwrap(), "- home-typed\n");
+            store
+                .write("Home", "- home-typed\n- from logseq\n")
+                .unwrap();
+        });
+
+        let home = cx.read(|cx| cx.global::<CurrentPage>().get().unwrap().clone());
+        let texts = |cx: &mut VisualTestContext| cx.read(|cx| home.read(cx).outline().serialize());
+        assert_eq!(texts(cx), "- home-typed\n- from logseq\n");
+        assert_root_in_focus_path(cx, &root);
+
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("-more");
+        cx.simulate_keystrokes(cmd!("s"));
+        cx.run_until_parked();
+        assert_eq!(
+            store.read("Home").unwrap(),
+            "- home-typed-more\n- from logseq\n"
+        );
+        assert_eq!(
+            store.list().unwrap(),
+            ["Home", "Tagged"],
+            "no conflict copy"
+        );
+    }
+
+    #[gpui::test]
+    fn focus_moves_on_when_an_outside_change_removes_its_block(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, cx) = mount_root(cx, &tmp);
+        let store = NotesStore::new(tmp.path()).unwrap();
+        switch_away_and_back(cx, || store.write("Home", "- home\n- second\n").unwrap());
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+
+        switch_away_and_back(cx, || store.write("Home", "- home\n").unwrap());
+
+        assert_root_in_focus_path(cx, &root);
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("!");
+        cx.run_until_parked();
+        let home = cx.read(|cx| cx.global::<CurrentPage>().get().unwrap().clone());
+        let text = cx.read(|cx| home.read(cx).outline().serialize());
+        assert_eq!(text, "- home!\n");
+    }
+
+    #[gpui::test]
+    fn switching_back_lists_a_journal_that_arrived_meanwhile(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, cx) = mount_root(cx, &tmp);
+        let store = NotesStore::new(tmp.path()).unwrap();
+        let yesterday = journal::today().pred_opt().unwrap();
+        cx.simulate_keystrokes(cmd!("."));
+        cx.run_until_parked();
+        assert_eq!(loaded_journal_dates(&root, cx), [journal::today()]);
+
+        switch_away_and_back(cx, || {
+            store.write_journal(yesterday, "- synced\n").unwrap();
+        });
+
+        assert_eq!(
+            loaded_journal_dates(&root, cx),
+            [journal::today(), yesterday]
+        );
     }
 
     /// End-to-end #42: after mount and after every page switch the first
