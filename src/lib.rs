@@ -48,6 +48,7 @@ pub mod page_completion;
 pub mod page_links;
 pub mod page_picker;
 pub mod registry;
+pub mod root_view;
 pub mod search;
 pub mod shortcut_hints;
 pub mod shortcut_overlay;

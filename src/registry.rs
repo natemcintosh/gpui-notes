@@ -152,13 +152,13 @@ impl PageRegistry {
     /// # Errors
     /// Returns an I/O error if a read or write fails.
     pub fn save(&mut self, page: &Entity<Page>, cx: &mut App) -> io::Result<()> {
-        let (name, body, dirty) = {
-            let page = page.read(cx);
-            (page.name().clone(), page.body().clone(), page.dirty())
-        };
-        if !dirty {
+        if !page.read(cx).dirty() {
             return Ok(());
         }
+        let (name, body) = {
+            let page = page.read(cx);
+            (page.name().clone(), page.body())
+        };
         let key = self
             .key_for(page)
             .unwrap_or_else(|| NoteSource::Page(name.clone()));
