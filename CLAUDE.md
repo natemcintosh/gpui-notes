@@ -35,9 +35,9 @@ Write tests with `#[gpui::test]`, which injects a headless `TestAppContext` (or 
 
 ## Architecture
 
-Use Rust's type system to make invalid states unrepresentable (e.g. `OverlayMode` in `main.rs` makes "two overlays open at once" impossible to express).
+Use Rust's type system to make invalid states unrepresentable (e.g. `OverlayMode` in `root_view.rs` makes "two overlays open at once" impossible to express).
 
-The lib crate (`src/lib.rs`) holds the modules; `src/main.rs` has `RootView` and startup. `#tags` were removed in favour of links, so `#foo` is plain text.
+The lib crate (`src/lib.rs`) holds the modules, including `RootView` in `src/root_view.rs`; `src/main.rs` has only startup. `#tags` were removed in favour of links, so `#foo` is plain text.
 
 - **Pages vs journals**: files are `pages/<Name>.md` and `journals/YYYY_MM_DD.md`, but journal *titles* are `YYYY-MM-DD`, as in Logseq. A page named `2026-07-13` and that day's journal are different notes (#40), so navigation and history use `NoteSource`/`NavTarget`, never `Entity<Page>`, and a `[[2026-07-13]]` link opens the journal (`page_links::link_target`). Journals mode lists only days with a file (plus today) and never creates files for the gaps.
 - **A save rewrites the whole file from the outline**, so `outline.rs` must never drop a line: page properties, text before the first bullet, continuation lines and blanks all have to round-trip. Anything computed for display (```` ```calc ```` results) is never written back.
