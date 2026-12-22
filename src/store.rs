@@ -331,7 +331,17 @@ mod tests {
     use rstest::rstest;
     use std::path::{Path, PathBuf};
 
-    const HOME: &str = "/home/me";
+    // A root must be absolute, which on Windows takes a drive letter.
+    const ENV_ROOT: &str = if cfg!(windows) {
+        "C:/env/notes"
+    } else {
+        "/env/notes"
+    };
+    const HOME: &str = if cfg!(windows) {
+        "C:/home/me"
+    } else {
+        "/home/me"
+    };
     const DATA: &str = "/home/me/.local/share";
 
     fn config(notes_root: &str) -> Config {
@@ -344,12 +354,12 @@ mod tests {
     #[test]
     fn env_var_beats_config() {
         let root = resolve_root(
-            Some("/env/notes".into()),
+            Some(ENV_ROOT.into()),
             &config("/config/notes"),
             Some(Path::new(HOME)),
             Some(Path::new(DATA)),
         );
-        assert_eq!(root.unwrap(), PathBuf::from("/env/notes"));
+        assert_eq!(root.unwrap(), PathBuf::from(ENV_ROOT));
     }
 
     #[test]
@@ -360,7 +370,7 @@ mod tests {
             Some(Path::new(HOME)),
             Some(Path::new(DATA)),
         );
-        assert_eq!(root.unwrap(), PathBuf::from("/home/me/logseq"));
+        assert_eq!(root.unwrap(), Path::new(HOME).join("logseq"));
     }
 
     #[test]

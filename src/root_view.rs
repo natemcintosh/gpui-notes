@@ -1904,7 +1904,7 @@ mod tests {
         let home = std::path::Path::new("/home/me");
         assert_eq!(
             display_root(std::path::Path::new("/home/me/logseq"), Some(home)),
-            "~/logseq"
+            format!("~{}logseq", std::path::MAIN_SEPARATOR)
         );
         assert_eq!(
             display_root(std::path::Path::new("/srv/notes"), Some(home)),

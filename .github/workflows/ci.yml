@@ -16,11 +16,17 @@ jobs:
         include:
           - os: ubuntu-latest
           - os: macos-latest
+          # release.yml ships a Windows binary; find breaks before it is tagged.
+          - os: windows-latest
           # The opt-in `x11` feature (see README "X11 (opt-in)").
           - os: ubuntu-latest
             features: x11
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    defaults:
+      run:
+        # Windows defaults to PowerShell, where `"$FEATURES"` isn't the env var.
+        shell: bash
     env:
       # Empty for the default jobs; `--features ""` enables nothing.
       FEATURES: ${{ matrix.features }}
