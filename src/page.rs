@@ -8,12 +8,13 @@ pub enum PageEvent {
     Saved,
 }
 
+/// Undo steps kept per page. Each holds a copy of the whole outline, and
+/// pages stay open until quit, so an uncapped history only ever grows.
+const MAX_UNDO_STEPS: usize = 200;
+
 pub struct Page {
     name: SharedString,
     outline: Outline,
-    /// Serialized form of `outline`. Kept in sync with edits so the registry
-    /// save path stays cheap and `body()` can hand out a `&SharedString`.
-    body: SharedString,
     view: Entity<OutlineView>,
     dirty: bool,
     /// Outlines to go back to, most recent last. Every edit pushes the
@@ -48,13 +49,11 @@ impl Page {
         if outline.roots.is_empty() {
             outline.roots.push(Block::new(""));
         }
-        let body: SharedString = outline.serialize().into();
         let page = cx.entity();
         let view = cx.new(|cx| OutlineView::new(page, cx));
         Self {
             name,
             outline,
-            body,
             view,
             dirty: false,
             undo: Vec::new(),
@@ -68,9 +67,11 @@ impl Page {
         &self.name
     }
 
+    /// The markdown a save writes. Serializes the whole outline on every
+    /// call, so don't call it per keystroke or per render.
     #[must_use]
-    pub fn body(&self) -> &SharedString {
-        &self.body
+    pub fn body(&self) -> SharedString {
+        self.outline.serialize().into()
     }
 
     #[must_use]
@@ -103,7 +104,6 @@ impl Page {
             self.push_undo(before, id);
             self.typing = Some(id);
         }
-        self.body = self.outline.serialize().into();
         self.dirty = true;
         cx.notify();
     }
@@ -181,8 +181,8 @@ impl Page {
 
     /// Applies a structural outline edit. If `op` reports a change, the
     /// outline as it was is pushed for undo (focusing `focus` when it comes
-    /// back), the body is reserialized, the page marked dirty, and observers
-    /// notified. Returns whether anything changed.
+    /// back), the page marked dirty, and observers notified. Returns whether
+    /// anything changed.
     fn apply_outline_edit(
         &mut self,
         focus: BlockId,
@@ -195,13 +195,15 @@ impl Page {
         }
         self.push_undo(before, focus);
         self.typing = None;
-        self.body = self.outline.serialize().into();
         self.dirty = true;
         cx.notify();
         true
     }
 
     fn push_undo(&mut self, outline: Outline, focus: BlockId) {
+        if self.undo.len() == MAX_UNDO_STEPS {
+            self.undo.remove(0);
+        }
         self.undo.push(Snapshot { outline, focus });
         self.redo.clear();
     }
@@ -322,7 +324,6 @@ impl Page {
 
     fn history_stepped(&mut self, cx: &mut Context<Self>) {
         self.typing = None;
-        self.body = self.outline.serialize().into();
         self.dirty = true;
         cx.notify();
     }
@@ -352,12 +353,10 @@ impl Page {
     pub fn set_body_for_test(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         let mut outline = Outline::default();
         outline.roots.push(Block::new(text));
-        let serialized: SharedString = outline.serialize().into();
-        if serialized == self.body {
+        if outline.serialize() == self.outline.serialize() {
             return;
         }
         self.outline = outline;
-        self.body = serialized;
         self.dirty = true;
         cx.notify();
     }
@@ -463,5 +462,34 @@ mod tests {
         });
 
         assert!(!cx.read(|cx| page.read(cx).dirty()));
+    }
+
+    /// Past `MAX_UNDO_STEPS` the oldest steps go and the newest stay, and
+    /// stepping all the way back and forth can't grow the history again.
+    #[gpui::test]
+    fn undo_history_drops_the_oldest_steps_past_the_cap(cx: &mut TestAppContext) {
+        let page = cx.new(|cx| Page::new("foo".into(), "- 0\n", cx));
+        let last = MAX_UNDO_STEPS + 2;
+
+        page.update(cx, |p, cx| {
+            let id = p.outline().roots[0].id;
+            for i in 1..=last {
+                p.set_block_text(id, i.to_string(), cx);
+                p.end_typing_group();
+            }
+
+            p.undo(cx);
+            let newest = (last - 1).to_string();
+            assert_eq!(p.outline().get(id), Some(newest.as_str()));
+
+            while p.undo(cx).is_some() {}
+            assert_eq!(p.outline().get(id), Some("2"), "0 and 1 are dropped");
+            assert_eq!(p.redo.len(), MAX_UNDO_STEPS);
+
+            while p.redo(cx).is_some() {}
+            let last = last.to_string();
+            assert_eq!(p.outline().get(id), Some(last.as_str()));
+            assert_eq!(p.undo.len(), MAX_UNDO_STEPS);
+        });
     }
 }
