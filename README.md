@@ -6,14 +6,19 @@
 
 A Rust + [GPUI](https://www.gpui.rs/) note-taking app inspired by [Logseq](https://github.com/logseq/logseq). It is not aiming at full Logseq parity — only the parts of logseq I use day-to-day. Uses GPUI for the GUI framework, the same one created for the [Zed](https://github.com/zed-industries/zed) editor.
 
-## Planned features
+## Features
 
-- **Daily journal pages** — an auto-created dated page as the default capture surface.
-- **Markdown editing with rendered preview** — blocks render as formatted markdown when not focused, and switch to raw markdown on edit.
-- **Outliner / block-based editing** — every line is a collapsible, nestable bullet block.
-- **Bidirectional page links & backlinks** — `[[Page Name]]` syntax auto-creates pages; each page shows references back to it.
-- No `#tags` — use `[[Page]]` links instead. (No plan to support Logseq's `key:: value` property syntax either.)
-- **Local-first plain-markdown storage** — notes are saved as plain `.md` files on disk, syncable via Git, Dropbox, iCloud, or any other file sync.
+- **Daily journals** — the app opens on today's journal, with earlier days beneath it. A day's file is created once you write something in it.
+- **Outliner / block-based editing** — every line is a collapsible, nestable bullet block. Click a bullet to zoom in on it.
+- **Markdown editing with rendered preview** — blocks render as formatted markdown, and switch to raw markdown while you edit them. Code is highlighted, pasted images are shown, and `calc` code blocks do arithmetic.
+- **Bidirectional page links & backlinks** — `[[Page Name]]` links to a page, whose file is created once it has content. Each page lists the blocks that link to it, and they can be edited in place.
+- **Search** — a page picker and full-text search over all notes.
+- **Spell check and auto-correct** while editing.
+- **Local-first plain-markdown storage** — notes are saved automatically as plain `.md` files in Logseq's layout, syncable via Git, Dropbox, iCloud, or any other file sync.
+
+Press `?` outside the editor to see the keyboard shortcuts.
+
+Logseq's `#tags` are plain text here: use `[[Page]]` links instead. Its `key:: value` properties are kept in the file but have no effect.
 
 Not currently planned (may be revisited later): graph view, query blocks, task states, flashcards, PDF annotation, whiteboards, and a plugin ecosystem.
 
@@ -31,6 +36,8 @@ cargo binstall --git https://github.com/natemcintosh/gpui-notes gpui-notes
 # platform setup below. Add `--tag v<version>` to pin a release instead of main.
 cargo install --locked --git https://github.com/natemcintosh/gpui-notes gpui-notes
 ```
+
+Upgrading replaces only the binary. Your notes and settings are kept, because neither is stored next to the binary.
 
 ### Linux requirements
 
@@ -57,8 +64,6 @@ That build includes both backends and picks one at startup: Wayland if `WAYLAND_
 - **Building needs their development packages:** `libxcb1-dev` and `libxkbcommon-x11-dev` on Debian/Ubuntu, `libxcb-devel` and `libxkbcommon-x11-devel` on Fedora.
 
 X11 is community-supported. CI builds the `x11` feature and runs the tests with it, but the tests are headless and never open an X11 window, and the maintainer runs Wayland, so X11-specific bugs (input methods, clipboard, scaling) may go unnoticed.
-
-Upgrading replaces only the binary. Your notes and settings are kept, because neither is stored next to the binary.
 
 ## Notes storage and settings
 
