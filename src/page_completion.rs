@@ -1,4 +1,5 @@
-//! Inline completion model for `[[Page]]` links.
+//! Inline completion model for `[[Page]]` links, also used to list the `/`
+//! commands (see `slash_commands`).
 //!
 //! This module is pure: it maps a buffer plus a caret offset onto a list of
 //! candidate names, and knows what text to splice back in when one is accepted.
@@ -12,6 +13,8 @@ use std::ops::Range;
 
 use gpui::SharedString;
 
+use crate::slash_commands::{self, SlashCommand};
+
 /// Longest candidate list the popup will show. The list has no scroll
 /// container, so it is capped rather than clipped.
 const MAX_ROWS: usize = 8;
@@ -19,9 +22,9 @@ const MAX_ROWS: usize = 8;
 /// An open completion site in the buffer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trigger {
-    /// Byte range covering the `[[` through the caret.
+    /// Byte range covering the `[[` or `/` through the caret.
     pub range: Range<usize>,
-    /// The text typed after the `[[`.
+    /// The text typed after it.
     pub query: String,
 }
 
@@ -33,12 +36,15 @@ pub enum Candidate {
     /// The literal query, offered so a link can point at a page that does not
     /// exist yet.
     New(SharedString),
+    /// A slash command.
+    Command(SlashCommand),
 }
 
 impl Candidate {
-    fn name(&self) -> &SharedString {
+    fn page_name(&self) -> Option<&SharedString> {
         match self {
-            Self::Existing(name) | Self::New(name) => name,
+            Self::Existing(name) | Self::New(name) => Some(name),
+            Self::Command(_) => None,
         }
     }
 }
@@ -113,6 +119,29 @@ impl CompletionState {
         })
     }
 
+    /// The menu for a slash `trigger`, or `None` when no command matches.
+    #[must_use]
+    pub fn slash(trigger: &Trigger) -> Option<Self> {
+        let candidates: Vec<_> = slash_commands::matching(&trigger.query)
+            .into_iter()
+            .map(Candidate::Command)
+            .collect();
+        (!candidates.is_empty()).then(|| Self {
+            range: trigger.range.clone(),
+            candidates,
+            selected: 0,
+        })
+    }
+
+    /// The highlighted row's command, when this is the slash menu.
+    #[must_use]
+    pub fn command(&self) -> Option<SlashCommand> {
+        match self.candidates.get(self.selected)? {
+            Candidate::Command(command) => Some(*command),
+            Candidate::Existing(_) | Candidate::New(_) => None,
+        }
+    }
+
     pub fn select_up(&mut self) {
         if self.candidates.is_empty() {
             return;
@@ -131,10 +160,10 @@ impl CompletionState {
         self.selected = (self.selected + 1) % self.candidates.len();
     }
 
-    /// The text to splice over `range` for the highlighted row.
+    /// The text to splice over `range` for the highlighted page row.
     #[must_use]
     pub fn insertion(&self) -> Option<String> {
-        let name = self.candidates.get(self.selected)?.name();
+        let name = self.candidates.get(self.selected)?.page_name()?;
         Some(format!("[[{name}]]"))
     }
 
@@ -144,6 +173,7 @@ impl CompletionState {
         Some(match self.candidates.get(index)? {
             Candidate::Existing(name) => name.clone(),
             Candidate::New(name) => SharedString::from(format!("New page: {name}")),
+            Candidate::Command(command) => command.label().into(),
         })
     }
 }

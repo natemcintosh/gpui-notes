@@ -12,19 +12,24 @@
 //! change (and again on blur, when the input is dropped), so there is no hidden
 //! state to drift out of sync and every save path sees in-flight edits (#38).
 
+use chrono::{Datelike, NaiveDate};
 use gpui::{
     actions, anchored, deferred, div, prelude::*, px, Anchor, AnyElement, App, AppContext, Context,
-    ElementId, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyBinding, MouseButton, ParentElement, Render, SharedString, Styled, Subscription, Window,
+    Div, ElementId, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyBinding, MouseButton, ParentElement, Render, ScrollEvent, SharedString, Stateful, Styled,
+    Subscription, Window,
 };
 
 use crate::assets::{self, ImagePaste};
 use crate::block_render::{render_block, theme};
+use crate::date_picker::DatePicker;
 use crate::goto_word::{self, JumpSource};
+use crate::journal;
 use crate::outline::{self, BlockId, Outline};
 use crate::page::{Page, PageEvent};
 use crate::page_completion::{self, CompletionState};
 use crate::page_links::{LinkIndex, PageLinkExt};
+use crate::slash_commands;
 use crate::text_input::{
     Backspace, Paste, PendingVerticalPlacement, TextInput, TextInputEvent, VerticalDirection,
     VerticalMovementOutcome,
@@ -65,6 +70,14 @@ pub(crate) enum BlockViewEvent {
 
 impl EventEmitter<BlockViewEvent> for BlockView {}
 
+/// What floats at the caret of a block being edited. Only one can be open.
+#[derive(Debug, PartialEq)]
+pub enum Popup {
+    /// The `[[Page]]` list or the `/` command menu.
+    Completion(CompletionState),
+    Calendar(DatePicker),
+}
+
 /// The two display modes for a single block. `Editing` carries the live
 /// `TextInput` and the two subscriptions that drive the exit transitions
 /// (blur and Escape), so every edit cycle replaces them as a unit — there is
@@ -73,17 +86,20 @@ pub enum BlockMode {
     Viewing,
     Editing {
         input: Entity<TextInput>,
-        /// The `[[Page]]` popup, when the caret sits in a completion
-        /// site. It lives inside `Editing` so "popup open on a block that
-        /// isn't being edited" is unrepresentable and every exit path closes
-        /// it for free.
-        completion: Option<CompletionState>,
+        /// It lives inside `Editing` so "popup open on a block that isn't
+        /// being edited" is unrepresentable and every exit path closes it for
+        /// free.
+        popup: Option<Popup>,
+        /// Where the `/` that may show the command menu sits: one typed
+        /// during this edit, not dismissed, that the caret hasn't left. A
+        /// slash merely passed over opens nothing.
+        slash: Option<usize>,
         /// Drops on edit exit. Fires `end_editing` when focus leaves the input.
         _on_blur: Subscription,
         /// Drops on edit exit. Fires on `TextInputEvent::Cancelled` (Escape)
         /// because the blur listener can lag a frame.
         _on_event: Subscription,
-        /// Drops on edit exit. Recomputes the completion popup. Observes the
+        /// Drops on edit exit. Recomputes the popup. Observes the
         /// input rather than subscribing to `Changed` because caret movement
         /// notifies without changing the text, and moving out of `[[foo`
         /// must close the popup.
@@ -248,7 +264,7 @@ impl BlockView {
                     // The completion popup swallows the first Escape: it is a
                     // transient layer over the edit, so dismissing it must not
                     // also throw the user out of the block.
-                    if this.close_completion(cx) {
+                    if this.close_popup(cx) {
                         return;
                     }
                     this.end_editing_inner(cx);
@@ -257,7 +273,7 @@ impl BlockView {
                 // Enter finishes the block, except with the caret inside a
                 // code fence (closed or not) — there it breaks the line (#62).
                 TextInputEvent::Submitted => {
-                    if this.accept_completion(cx) {
+                    if this.accept_popup(cx) {
                         return;
                     }
                     let (content, selection) = {
@@ -294,11 +310,12 @@ impl BlockView {
                     this.page
                         .update(cx, |p, cx| p.set_block_text(block_id, text, cx));
                     Self::autopair_page_link(input, cx);
+                    this.note_typed_slash(input, cx);
                 }
             }
         });
         let on_input_notify = cx.observe(&input, |this, input, cx| {
-            this.refresh_completion(&input, cx);
+            this.refresh_popup(&input, cx);
         });
         let page = self.page.clone();
         let on_reload = cx.subscribe_in(&page, window, |this, _, event, window, cx| {
@@ -312,7 +329,8 @@ impl BlockView {
         window.focus(&input_focus, cx);
         self.mode = BlockMode::Editing {
             input,
-            completion: None,
+            popup: None,
+            slash: None,
             _on_blur: on_blur,
             _on_event: on_event,
             _on_input_notify: on_input_notify,
@@ -344,27 +362,51 @@ impl BlockView {
         });
     }
 
-    /// Recomputes the completion popup from the editor's text and caret.
-    fn refresh_completion(&mut self, input: &Entity<TextInput>, cx: &mut Context<Self>) {
-        let BlockMode::Editing { completion, .. } = &self.mode else {
+    /// Lets the command menu open for a `/` the edit left the caret after.
+    fn note_typed_slash(&mut self, input: &Entity<TextInput>, cx: &mut Context<Self>) {
+        let BlockMode::Editing { slash, .. } = &mut self.mode else {
             return;
         };
-        let previous = completion
-            .as_ref()
-            .map(|state| (state.range.clone(), state.selected));
+        let input = input.read(cx);
+        let selection = input.selected_range();
+        if !selection.is_empty() {
+            return;
+        }
+        if let Some(trigger) = slash_commands::trigger_at(input.content(), selection.start) {
+            if trigger.query.is_empty() {
+                *slash = Some(trigger.range.start);
+            }
+        }
+    }
 
+    /// Recomputes the popup from the editor's text and caret.
+    fn refresh_popup(&mut self, input: &Entity<TextInput>, cx: &mut Context<Self>) {
         let (content, selection) = {
             let input = input.read(cx);
             (input.content().clone(), input.selected_range())
         };
-        let next = selection
-            .is_empty()
-            .then(|| page_completion::trigger_at(&content, selection.start))
-            .flatten()
-            .and_then(|trigger| {
-                let names = Self::completion_names(cx);
-                CompletionState::new(&trigger, &names)
-            })
+        let BlockMode::Editing { popup, slash, .. } = &mut self.mode else {
+            return;
+        };
+        let previous = match popup {
+            Some(Popup::Calendar(picker)) if picker.still_applies(&content, &selection) => return,
+            Some(Popup::Completion(state)) => Some((state.range.clone(), state.selected)),
+            Some(Popup::Calendar(_)) | None => None,
+        };
+
+        let caret = selection.is_empty().then_some(selection.start);
+        let command = caret.and_then(|caret| slash_commands::trigger_at(&content, caret));
+        if command.as_ref().map(|trigger| trigger.range.start) != *slash {
+            *slash = None;
+        }
+        // Inside a `[[` the page list wins over the command menu.
+        let next = match caret.and_then(|caret| page_completion::trigger_at(&content, caret)) {
+            Some(trigger) => CompletionState::new(&trigger, &Self::completion_names(cx)),
+            None => command
+                .filter(|_| slash.is_some())
+                .and_then(|trigger| CompletionState::slash(&trigger)),
+        };
+        let next = next
             .map(|mut state| {
                 // Repainting the input re-notifies without moving the caret;
                 // keep the highlighted row so the popup doesn't flick back to
@@ -375,13 +417,11 @@ impl BlockView {
                     }
                 }
                 state
-            });
+            })
+            .map(Popup::Completion);
 
-        let BlockMode::Editing { completion, .. } = &mut self.mode else {
-            return;
-        };
-        if *completion != next {
-            *completion = next;
+        if *popup != next {
+            *popup = next;
             cx.notify();
         }
     }
@@ -395,30 +435,54 @@ impl BlockView {
 
     /// Dismisses the popup. Returns whether there was one to dismiss, which is
     /// how Escape decides between closing the popup and leaving edit mode.
-    fn close_completion(&mut self, cx: &mut Context<Self>) -> bool {
-        let BlockMode::Editing { completion, .. } = &mut self.mode else {
+    fn close_popup(&mut self, cx: &mut Context<Self>) -> bool {
+        let BlockMode::Editing { popup, slash, .. } = &mut self.mode else {
             return false;
         };
-        let had_popup = completion.take().is_some();
+        let had_popup = popup.take().is_some();
         if had_popup {
+            *slash = None;
             cx.notify();
         }
         had_popup
     }
 
-    /// Splices the highlighted candidate over the trigger. Returns whether a
-    /// popup was open, which is how Enter decides between accepting and its
-    /// usual "finish this block" meaning.
-    fn accept_completion(&mut self, cx: &mut Context<Self>) -> bool {
-        let (input, state) = match &mut self.mode {
-            BlockMode::Editing {
-                input, completion, ..
-            } => match completion.take() {
-                Some(state) => (input.clone(), state),
-                None => return false,
-            },
-            BlockMode::Viewing => return false,
+    /// Splices the highlighted candidate over the trigger, or runs the
+    /// highlighted command. Returns whether a popup was open, which is how
+    /// Enter decides between accepting and its usual "finish this block"
+    /// meaning. An open calendar takes Enter and stays.
+    fn accept_popup(&mut self, cx: &mut Context<Self>) -> bool {
+        let BlockMode::Editing {
+            input,
+            popup,
+            slash,
+            ..
+        } = &mut self.mode
+        else {
+            return false;
         };
+        let state = match popup {
+            Some(Popup::Completion(state)) => state.clone(),
+            Some(Popup::Calendar(_)) => return true,
+            None => return false,
+        };
+        let input = input.clone();
+        cx.notify();
+
+        if let Some(command) = state.command() {
+            let today = journal::today();
+            if let Some(date) = command.date(today) {
+                *popup = None;
+                self.insert_date_link(&input, state.range, date, cx);
+            } else {
+                *slash = None;
+                let text = input.read(cx).content().clone();
+                *popup = Some(Popup::Calendar(DatePicker::new(state.range, text, today)));
+            }
+            return true;
+        }
+
+        *popup = None;
         let Some(insertion) = state.insertion() else {
             return false;
         };
@@ -434,45 +498,92 @@ impl BlockView {
         input.update(cx, |input, cx| {
             input.replace_range(range, &insertion, caret, cx);
         });
-        cx.notify();
         true
+    }
+
+    /// Replaces `range` with a link to `date`'s journal, as an undo step of
+    /// its own rather than part of the typing around it.
+    fn insert_date_link(
+        &mut self,
+        input: &Entity<TextInput>,
+        range: std::ops::Range<usize>,
+        date: NaiveDate,
+        cx: &mut Context<Self>,
+    ) {
+        let link = format!("[[{}]]", date.format("%Y-%m-%d"));
+        let content = input.update(cx, |input, cx| {
+            input.replace_range(range, &link, link.len(), cx);
+            input.content().to_string()
+        });
+        // Flushed here, not left to `Changed`, to close the step around it.
+        let block_id = self.block_id;
+        self.page.update(cx, |p, cx| {
+            p.end_typing_group();
+            p.set_block_text(block_id, content, cx);
+            p.end_typing_group();
+        });
     }
 
     fn accept_completion_row(&mut self, row: usize, cx: &mut Context<Self>) {
         if let BlockMode::Editing {
-            completion: Some(state),
+            popup: Some(Popup::Completion(state)),
             ..
         } = &mut self.mode
         {
             state.selected = row;
         }
-        self.accept_completion(cx);
+        self.accept_popup(cx);
+    }
+
+    fn pick_date(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
+        let BlockMode::Editing { input, popup, .. } = &mut self.mode else {
+            return;
+        };
+        let Some(Popup::Calendar(picker)) = popup else {
+            return;
+        };
+        let (input, range) = (input.clone(), picker.range.clone());
+        *popup = None;
+        self.insert_date_link(&input, range, date, cx);
+        cx.notify();
+    }
+
+    fn update_calendar(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut DatePicker)) {
+        if let BlockMode::Editing {
+            popup: Some(Popup::Calendar(picker)),
+            ..
+        } = &mut self.mode
+        {
+            change(picker);
+            cx.notify();
+        }
     }
 
     /// Up/Down drive the popup while it is open; only otherwise do they move
     /// the caret between visual rows.
-    fn move_completion_selection(
+    fn move_popup_selection(
         &mut self,
         direction: VerticalDirection,
         cx: &mut Context<Self>,
     ) -> bool {
         let BlockMode::Editing {
-            completion: Some(state),
-            ..
+            popup: Some(popup), ..
         } = &mut self.mode
         else {
             return false;
         };
-        match direction {
-            VerticalDirection::Up => state.select_up(),
-            VerticalDirection::Down => state.select_down(),
+        if let Popup::Completion(state) = popup {
+            match direction {
+                VerticalDirection::Up => state.select_up(),
+                VerticalDirection::Down => state.select_down(),
+            }
+            cx.notify();
         }
-        cx.notify();
         true
     }
 
     fn move_caret_vertical(&mut self, direction: VerticalDirection, cx: &mut Context<Self>) {
-        if self.move_completion_selection(direction, cx) {
+        if self.move_popup_selection(direction, cx) {
             return;
         }
         let BlockMode::Editing { input, .. } = &self.mode else {
@@ -612,25 +723,47 @@ impl Focusable for BlockView {
 }
 
 impl BlockView {
-    /// The completion popup, anchored under the caret. Returns `None` unless a
-    /// popup is open.
+    /// The popup, anchored under the caret. Returns `None` unless one is open.
     ///
     /// The caret rectangle comes from the input's *painted* layout, so on the
     /// frame the popup opens it trails the buffer by the characters just
     /// typed; the next frame corrects it. Before the first paint there is no
     /// rectangle at all, and `anchored` falls back to laying the popup out
     /// where it sits in the tree — directly under the block.
-    fn render_completion(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let BlockMode::Editing {
             input,
-            completion: Some(state),
+            popup: Some(popup),
             ..
         } = &self.mode
         else {
             return None;
         };
 
-        let mut list = div()
+        let content = match popup {
+            Popup::Completion(state) => Self::render_completion(state, cx),
+            Popup::Calendar(picker) => Self::render_calendar(picker, cx),
+        };
+
+        let caret = input.read(cx).caret_bounds();
+        Some(
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .snap_to_window_with_margin(px(8.0))
+                    .when_some(caret, |el, caret| el.position(caret.bottom_left()))
+                    .child(content),
+            )
+            // Paint above the blocks below this one, and outside the outline's
+            // scroll container.
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    /// The box every popup sits in.
+    fn popup_frame() -> Div {
+        div()
             .flex()
             .flex_col()
             .gap_0p5()
@@ -639,10 +772,12 @@ impl BlockView {
             .border_color(theme::overlay_border())
             .rounded_md()
             .p_1()
-            .min_w(px(220.0))
-            .max_w(px(420.0))
             // Keep clicks on the popup from reaching the blocks it covers.
-            .occlude();
+            .occlude()
+    }
+
+    fn render_completion(state: &CompletionState, cx: &mut Context<Self>) -> Div {
+        let mut list = Self::popup_frame().min_w(px(220.0)).max_w(px(420.0));
         for row in 0..state.candidates.len() {
             let Some(label) = state.label(row) else {
                 continue;
@@ -671,21 +806,88 @@ impl BlockView {
                     })),
             );
         }
+        list
+    }
 
-        let caret = input.read(cx).caret_bounds();
-        Some(
-            deferred(
-                anchored()
-                    .anchor(Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.0))
-                    .when_some(caret, |el, caret| el.position(caret.bottom_left()))
-                    .child(list),
+    fn render_calendar(picker: &DatePicker, cx: &mut Context<Self>) -> Div {
+        // Definite widths: percentages misbehave in nested containers.
+        const CELL: f32 = 30.0;
+        let cell = || div().w(px(CELL)).flex().justify_center().rounded_sm();
+        let row = || div().flex().w(px(CELL * 7.0));
+        let arrow = |name: &'static str, label: &'static str| -> Stateful<Div> {
+            cell()
+                .id(name)
+                .debug_selector(move || name.to_string())
+                .cursor_pointer()
+                .text_color(theme::control_fg())
+                .hover(|style| style.bg(theme::row_hover()))
+                .child(label)
+        };
+
+        let header = row()
+            .justify_between()
+            .child(
+                arrow("calendar-previous", "‹").on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.update_calendar(cx, DatePicker::show_previous_month);
+                })),
             )
-            // Paint above the blocks below this one, and outside the outline's
-            // scroll container.
-            .with_priority(1)
-            .into_any_element(),
-        )
+            .child(
+                div()
+                    .text_color(theme::overlay_title_fg())
+                    .child(picker.month().format("%B %Y").to_string()),
+            )
+            .child(
+                arrow("calendar-next", "›").on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.update_calendar(cx, DatePicker::show_next_month);
+                })),
+            );
+
+        let weekdays = row().children(
+            ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+                .map(|name| cell().text_color(theme::fg_muted()).child(name)),
+        );
+
+        let today = journal::today();
+        let month = picker.month().month();
+        let days: Vec<NaiveDate> = picker.days().collect();
+        let weeks = days.chunks(7).map(|week| {
+            row().children(week.iter().map(|&date| {
+                let fg = if date.month() == month {
+                    theme::header_fg()
+                } else {
+                    theme::fg_muted()
+                };
+                cell()
+                    .id(ElementId::Name(format!("calendar-day-{date}").into()))
+                    .debug_selector(move || format!("calendar-day-{date}"))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if date == today {
+                        theme::accent()
+                    } else {
+                        theme::transparent()
+                    })
+                    .text_color(fg)
+                    .hover(|style| style.bg(theme::row_hover()))
+                    .child(date.day().to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.pick_date(date, cx);
+                    }))
+            }))
+        });
+
+        Self::popup_frame()
+            .debug_selector(|| "calendar".to_string())
+            .child(header)
+            .child(weekdays)
+            .children(weeks)
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
+                this.update_calendar(cx, |picker| picker.scroll(event.delta));
+            }))
     }
 }
 
@@ -800,7 +1002,7 @@ impl Render for BlockView {
                 }),
             )
             .child(content)
-            .children(self.render_completion(cx))
+            .children(self.render_popup(cx))
     }
 }
 
@@ -827,7 +1029,7 @@ impl BlockView {
     /// The popup's visible rows, or `None` when no popup is open.
     pub(crate) fn completion_labels_for_test(&self) -> Option<Vec<SharedString>> {
         let BlockMode::Editing {
-            completion: Some(state),
+            popup: Some(Popup::Completion(state)),
             ..
         } = &self.mode
         else {
@@ -843,9 +1045,20 @@ impl BlockView {
     pub(crate) fn completion_selection_for_test(&self) -> Option<usize> {
         match &self.mode {
             BlockMode::Editing {
-                completion: Some(state),
+                popup: Some(Popup::Completion(state)),
                 ..
             } => Some(state.selected),
+            _ => None,
+        }
+    }
+
+    /// The month the calendar shows, or `None` when it is closed.
+    pub(crate) fn calendar_month_for_test(&self) -> Option<NaiveDate> {
+        match &self.mode {
+            BlockMode::Editing {
+                popup: Some(Popup::Calendar(picker)),
+                ..
+            } => Some(picker.month()),
             _ => None,
         }
     }
@@ -1639,5 +1852,206 @@ mod tests {
                 "untouched edit/escape cycle must not dirty the page",
             );
         });
+    }
+
+    fn link(date: NaiveDate) -> String {
+        format!("[[{}]]", date.format("%Y-%m-%d"))
+    }
+
+    fn labels(
+        cx: &mut gpui::VisualTestContext,
+        bv: &Entity<BlockView>,
+    ) -> Option<Vec<SharedString>> {
+        cx.read(|cx| bv.read(cx).completion_labels_for_test())
+    }
+
+    fn month(cx: &mut gpui::VisualTestContext, bv: &Entity<BlockView>) -> Option<NaiveDate> {
+        cx.read(|cx| bv.read(cx).calendar_month_for_test())
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector).expect("painted");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_slash_command_replaces_only_itself_and_undoes_in_one_step(cx: &mut TestAppContext) {
+        let (page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("Follow up /tod");
+        cx.run_until_parked();
+        assert_eq!(labels(cx, &bv), Some(vec!["Today".into()]));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let expected = format!("Follow up {}", link(journal::today()));
+        assert_eq!(block_text(cx, &bv), expected);
+        assert_eq!(caret(cx, &bv), expected.len());
+        assert_eq!(labels(cx, &bv), None);
+
+        page.update(cx, Page::undo);
+        cx.read(|cx| {
+            assert_eq!(page.read(cx).outline().serialize(), "- Follow up /tod\n");
+        });
+    }
+
+    #[gpui::test]
+    fn typing_after_an_inserted_date_is_a_separate_undo_step(cx: &mut TestAppContext) {
+        let (page, _bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("/today");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("!");
+        cx.run_until_parked();
+
+        page.update(cx, Page::undo);
+        cx.read(|cx| {
+            assert_eq!(
+                page.read(cx).outline().serialize(),
+                format!("- {}\n", link(journal::today())),
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn arrows_pick_another_command_and_clicking_works_too(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+        let today = journal::today();
+
+        cx.simulate_input("/to");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        let tomorrow = link(today.succ_opt().unwrap());
+        assert_eq!(block_text(cx, &bv), tomorrow);
+
+        cx.simulate_input(" /yes");
+        cx.run_until_parked();
+        click(cx, "completion-row-0");
+        let yesterday = link(today.pred_opt().unwrap());
+        assert_eq!(block_text(cx, &bv), format!("{tomorrow} {yesterday}"));
+    }
+
+    #[gpui::test]
+    fn ordinary_slashes_and_unknown_commands_leave_enter_alone(cx: &mut TestAppContext) {
+        let (page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("docs/to");
+        cx.run_until_parked();
+        assert_eq!(labels(cx, &bv), None);
+        cx.simulate_input(" /nope");
+        cx.run_until_parked();
+        assert_eq!(labels(cx, &bv), None);
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(page.read(cx).outline().serialize(), "- docs/to /nope\n-\n");
+        });
+    }
+
+    #[gpui::test]
+    fn a_dismissed_menu_stays_closed(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("/to");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_input("d");
+        cx.run_until_parked();
+
+        assert_eq!(labels(cx, &bv), None);
+        assert_eq!(block_text(cx, &bv), "/tod", "the text and the editor stay");
+    }
+
+    #[gpui::test]
+    fn a_slash_already_in_the_text_opens_nothing(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = mount(cx, "- see /today\n");
+        focus_block(cx, &bv);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("left right");
+        cx.run_until_parked();
+
+        assert_eq!(labels(cx, &bv), None);
+    }
+
+    #[gpui::test]
+    fn inside_a_link_only_the_page_list_opens(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("[[a /to");
+        cx.run_until_parked();
+
+        assert_eq!(labels(cx, &bv), Some(vec!["New page: a /to".into()]));
+    }
+
+    #[gpui::test]
+    fn a_clicked_day_replaces_the_command_across_a_year_boundary(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = mount(cx, "- Meet at noon\n");
+        focus_block(cx, &bv);
+        cx.simulate_keystrokes("enter home right right right right");
+        cx.run_until_parked();
+        cx.simulate_input(" /date-picker");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let opened = journal::today().with_day(1).unwrap();
+        assert_eq!(month(cx, &bv), Some(opened));
+        assert_eq!(block_text(cx, &bv), "Meet /date-picker at noon");
+
+        // Arrow forward to December, then scroll into January.
+        for _ in opened.month()..12 {
+            click(cx, "calendar-next");
+        }
+        let position = cx.debug_bounds("calendar").expect("painted").center();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Lines(point(0.0, -1.0)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let january = NaiveDate::from_ymd_opt(opened.year() + 1, 1, 1).unwrap();
+        assert_eq!(month(cx, &bv), Some(january));
+
+        let third = january.with_day(3).unwrap();
+        click(cx, format!("calendar-day-{third}").leak());
+
+        let expected = format!("Meet {}", link(third));
+        assert_eq!(block_text(cx, &bv), format!("{expected} at noon"));
+        assert_eq!(caret(cx, &bv), expected.len());
+        assert_eq!(month(cx, &bv), None);
+        let editing = cx.update(|window, cx| bv.read(cx).holds_focus(window, cx));
+        assert!(editing, "focus stays in the editor");
+    }
+
+    #[gpui::test]
+    fn the_calendar_keeps_enter_and_escape_cancels_it(cx: &mut TestAppContext) {
+        let (page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("/date");
+        cx.simulate_keystrokes("enter enter up down");
+        cx.run_until_parked();
+        assert!(month(cx, &bv).is_some());
+        cx.read(|cx| assert_eq!(page.read(cx).outline().roots.len(), 1));
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(month(cx, &bv), None);
+        assert_eq!(labels(cx, &bv), None);
+        assert_eq!(block_text(cx, &bv), "/date");
+    }
+
+    #[gpui::test]
+    fn typing_on_closes_the_calendar(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("/date");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("x");
+        cx.run_until_parked();
+
+        assert_eq!(month(cx, &bv), None);
+        assert_eq!(block_text(cx, &bv), "/datex");
     }
 }

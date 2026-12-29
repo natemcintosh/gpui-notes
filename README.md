@@ -13,6 +13,7 @@ A Rust + [GPUI](https://www.gpui.rs/) note-taking app inspired by [Logseq](https
 - **Markdown editing with rendered preview** — blocks render as formatted markdown, and switch to raw markdown while you edit them. Code is highlighted, pasted images are shown, and `calc` code blocks do arithmetic.
 - **Bidirectional page links & backlinks** — `[[Page Name]]` links to a page, whose file is created once it has content. Each page lists the blocks that link to it, and they can be edited in place.
 - **Search** — a page picker and full-text search over all notes.
+- **Slash commands** — type `/` while editing to link today, tomorrow, yesterday or a day picked from a calendar.
 - **Spell check and auto-correct** while editing.
 - **Local-first plain-markdown storage** — notes are saved automatically as plain `.md` files in Logseq's layout, syncable via Git, Dropbox, iCloud, or any other file sync.
 
