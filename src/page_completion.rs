@@ -15,8 +15,7 @@ use gpui::SharedString;
 
 use crate::slash_commands::{self, SlashCommand};
 
-/// Longest candidate list the popup will show. The list has no scroll
-/// container, so it is capped rather than clipped.
+/// Most page names the `[[` list offers.
 const MAX_ROWS: usize = 8;
 
 /// An open completion site in the buffer.
@@ -141,7 +140,7 @@ impl CompletionState {
     pub fn languages(trigger: &Trigger) -> Self {
         Self {
             range: trigger.range.clone(),
-            candidates: slash_commands::languages(&trigger.query, MAX_ROWS)
+            candidates: slash_commands::languages(&trigger.query)
                 .into_iter()
                 .map(|tag| Candidate::Language(tag.to_string().into()))
                 .collect(),

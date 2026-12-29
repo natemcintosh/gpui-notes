@@ -12,12 +12,12 @@
 //! change (and again on blur, when the input is dropped), so there is no hidden
 //! state to drift out of sync and every save path sees in-flight edits (#38).
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use gpui::{
     actions, anchored, deferred, div, prelude::*, px, Anchor, AnyElement, App, AppContext, Context,
     Div, ElementId, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyBinding, MouseButton, ParentElement, Render, ScrollEvent, SharedString, Stateful, Styled,
-    Subscription, Window,
+    KeyBinding, MouseButton, ParentElement, Render, ScrollEvent, ScrollHandle, SharedString,
+    Stateful, Styled, Subscription, Window,
 };
 
 use crate::assets::{self, ImagePaste};
@@ -36,6 +36,13 @@ use crate::text_input::{
 };
 
 actions!(block_view, [BeginEditing, MoveCaretUp, MoveCaretDown]);
+
+// The popup list's geometry: it shows `LIST_ROWS` rows and scrolls the rest.
+const ROW_LINE: f32 = 24.0;
+const ROW_PADDING: f32 = 2.0;
+const ROW_GAP: f32 = 2.0;
+const LIST_ROWS: f32 = 10.0;
+const LIST_HEIGHT: f32 = LIST_ROWS * (ROW_LINE + 2.0 * ROW_PADDING + ROW_GAP) - ROW_GAP;
 
 /// Registers block-level key bindings. Enter is limited to viewing mode, while
 /// plain Up/Down bubble from the focused input through the editing context.
@@ -117,6 +124,9 @@ pub struct BlockView {
     page: Entity<Page>,
     focus_handle: FocusHandle,
     mode: BlockMode,
+    /// Where the popup list is scrolled to. It follows the highlighted row
+    /// only when the list or that row changes, leaving the wheel alone.
+    list_scroll: ScrollHandle,
     /// The one block a zoomed-in or linked-reference view is rooted at, set
     /// by the outline each render. Enter nests new blocks under it, since a
     /// sibling would land outside the view.
@@ -153,6 +163,7 @@ impl BlockView {
             page,
             focus_handle,
             mode: BlockMode::Viewing,
+            list_scroll: ScrollHandle::new(),
             scope_root: false,
             _on_focus: on_focus,
             _on_self_blur: on_self_blur,
@@ -437,6 +448,9 @@ impl BlockView {
         };
 
         if *popup != next {
+            if let Some(Popup::Completion(state) | Popup::Language(state)) = &next {
+                self.list_scroll.scroll_to_item(state.selected);
+            }
             *popup = next;
             cx.notify();
         }
@@ -495,10 +509,15 @@ impl BlockView {
                     let text = input.read(cx).content().clone();
                     *popup = Some(Popup::Calendar(DatePicker::new(state.range, text, today)));
                 }
+                Action::Time => {
+                    let time = Local::now().format("%H:%M").to_string();
+                    self.insert_as_one_step(&input, state.range, &time, time.len(), cx);
+                }
                 Action::CalcBlock => self.insert_fence(&input, &state.range, "calc", cx),
                 Action::CodeBlock => {
                     // The command goes; what is typed in its place narrows the list.
                     let start = state.range.start;
+                    self.list_scroll.scroll_to_item(0);
                     *popup = Some(Popup::Language(CompletionState::languages(&Trigger {
                         range: start..start,
                         query: String::new(),
@@ -634,6 +653,7 @@ impl BlockView {
                 VerticalDirection::Up => state.select_up(),
                 VerticalDirection::Down => state.select_down(),
             }
+            self.list_scroll.scroll_to_item(state.selected);
             cx.notify();
         }
         true
@@ -798,7 +818,7 @@ impl BlockView {
         };
 
         let content = match popup {
-            Popup::Completion(state) | Popup::Language(state) => Self::render_completion(state, cx),
+            Popup::Completion(state) | Popup::Language(state) => self.render_completion(state, cx),
             Popup::Calendar(picker) => Self::render_calendar(picker, cx),
         };
 
@@ -833,8 +853,16 @@ impl BlockView {
             .occlude()
     }
 
-    fn render_completion(state: &CompletionState, cx: &mut Context<Self>) -> Div {
-        let mut list = Self::popup_frame().min_w(px(220.0)).max_w(px(420.0));
+    fn render_completion(&self, state: &CompletionState, cx: &mut Context<Self>) -> Div {
+        let mut list = div()
+            .id("completion-list")
+            .debug_selector(|| "completion-list".to_string())
+            .flex()
+            .flex_col()
+            .gap(px(ROW_GAP))
+            .max_h(px(LIST_HEIGHT))
+            .overflow_y_scroll()
+            .track_scroll(&self.list_scroll);
         for row in 0..state.candidates.len() {
             let Some(label) = state.label(row) else {
                 continue;
@@ -851,8 +879,11 @@ impl BlockView {
                     ))))
                     .debug_selector(move || format!("completion-row-{row}"))
                     .cursor_pointer()
+                    // Shrinking to fit is what would stop the list scrolling.
+                    .flex_shrink_0()
                     .px_2()
-                    .py_0p5()
+                    .py(px(ROW_PADDING))
+                    .line_height(px(ROW_LINE))
                     .rounded_sm()
                     .bg(bg_color)
                     .text_color(fg_color)
@@ -863,7 +894,10 @@ impl BlockView {
                     })),
             );
         }
-        list
+        Self::popup_frame()
+            .min_w(px(220.0))
+            .max_w(px(420.0))
+            .child(list)
     }
 
     fn render_calendar(picker: &DatePicker, cx: &mut Context<Self>) -> Div {
@@ -2232,5 +2266,83 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(labels(cx, &bv), None);
         assert_eq!(block_text(cx, &bv), "py a ");
+    }
+
+    fn bounds(
+        cx: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(selector).expect("painted")
+    }
+
+    /// Whether row `row` of the popup list is wholly inside what it shows.
+    fn row_in_view(cx: &mut gpui::VisualTestContext, row: usize) -> bool {
+        let list = bounds(cx, "completion-list");
+        let row = bounds(cx, format!("completion-row-{row}").leak());
+        row.top() >= list.top() && row.bottom() <= list.bottom()
+    }
+
+    #[gpui::test]
+    fn the_menu_shows_ten_rows_and_the_keys_scroll_to_the_rest(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("/");
+        cx.run_until_parked();
+        assert_eq!(labels(cx, &bv).expect("open").len(), 14);
+        assert!(row_in_view(cx, 0) && row_in_view(cx, 9));
+        assert!(!row_in_view(cx, 10), "the eleventh row is below the fold");
+
+        // Up from the top wraps to the last row.
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert!(row_in_view(cx, 13));
+        assert!(!row_in_view(cx, 0));
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(row_in_view(cx, 0));
+    }
+
+    #[gpui::test]
+    fn the_wheel_scrolls_the_menu_to_a_row_that_can_be_clicked(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+        cx.simulate_input("/");
+        cx.run_until_parked();
+
+        let position = bounds(cx, "completion-list").center();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Lines(point(0.0, -100.0)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(row_in_view(cx, 13), "the wheel's position is kept");
+
+        click(cx, "completion-row-13");
+        let sunday = journal::today()
+            .iter_days()
+            .skip(1)
+            .find(|day| day.weekday() == chrono::Weekday::Sun)
+            .unwrap();
+        assert_eq!(block_text(cx, &bv), link(sunday));
+    }
+
+    #[gpui::test]
+    fn time_inserts_the_time_of_day(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+        let now = || chrono::Local::now().format("%H:%M").to_string();
+
+        cx.simulate_input("at /time");
+        let before = now();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let after = now();
+
+        let text = block_text(cx, &bv);
+        assert!(
+            text == format!("at {before}") || text == format!("at {after}"),
+            "{text}"
+        );
+        assert_eq!(caret(cx, &bv), text.len());
     }
 }
