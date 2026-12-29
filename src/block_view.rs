@@ -21,7 +21,7 @@ use gpui::{
 };
 
 use crate::assets::{self, ImagePaste};
-use crate::block_render::{render_block, theme};
+use crate::block_render::{lower, render_block, theme, BlockNode};
 use crate::date_picker::DatePicker;
 use crate::goto_word::{self, JumpSource};
 use crate::journal;
@@ -131,6 +131,13 @@ pub struct BlockView {
     /// by the outline each render. Enter nests new blocks under it, since a
     /// sibling would land outside the view.
     scope_root: bool,
+    /// The markdown last shown and what it lowered to. Lowering is a full
+    /// parse and `render` runs on every keystroke, so it is redone only when
+    /// the text changes.
+    lowered: (String, Vec<BlockNode>),
+    /// How many times this view has parsed its markdown.
+    #[cfg(test)]
+    lowerings: usize,
     _on_focus: Subscription,
     /// Re-render on wrapper blur so the focus ring clears (#42).
     _on_self_blur: Subscription,
@@ -165,6 +172,9 @@ impl BlockView {
             mode: BlockMode::Viewing,
             list_scroll: ScrollHandle::new(),
             scope_root: false,
+            lowered: Default::default(),
+            #[cfg(test)]
+            lowerings: 0,
             _on_focus: on_focus,
             _on_self_blur: on_self_blur,
             _page_sub: page_sub,
@@ -992,13 +1002,12 @@ impl Render for BlockView {
         let content: AnyElement = if let BlockMode::Editing { input, .. } = &self.mode {
             input.clone().into_any_element()
         } else {
-            let text: String = self
+            let text = self
                 .page
                 .read(cx)
                 .outline()
                 .get(self.block_id)
-                .unwrap_or("")
-                .to_string();
+                .unwrap_or("");
             if text.is_empty() {
                 div()
                     .text_color(theme::fg_muted())
@@ -1008,9 +1017,16 @@ impl Render for BlockView {
             } else {
                 let page_link_ext = PageLinkExt;
                 let extensions: [&dyn crate::block_render::InlineExtension; 1] = [&page_link_ext];
+                if self.lowered.0 != text {
+                    self.lowered = (text.to_string(), lower(text, &extensions));
+                    #[cfg(test)]
+                    {
+                        self.lowerings += 1;
+                    }
+                }
                 let jump = goto_word::is_collecting(cx)
-                    .then(|| JumpSource::new(cx.entity().downgrade(), &text));
-                render_block(&text, &extensions, jump, window, cx)
+                    .then(|| JumpSource::new(cx.entity().downgrade(), &self.lowered.0));
+                render_block(self.lowered.1.clone(), &extensions, jump, window, cx)
             }
         };
 
@@ -1113,6 +1129,10 @@ impl BlockView {
             BlockMode::Editing { input, .. } => Some(input.focus_handle(cx)),
             BlockMode::Viewing => None,
         }
+    }
+
+    pub(crate) fn lowerings_for_test(&self) -> usize {
+        self.lowerings
     }
 
     pub(crate) fn input_entity_for_test(&self) -> Option<Entity<TextInput>> {

@@ -1760,6 +1760,35 @@ mod tests {
         (page, ov, vcx)
     }
 
+    /// Lowering is a markdown parse and every block renders on every
+    /// keystroke, so a block whose text is unchanged must reuse its result.
+    #[gpui::test]
+    fn typing_in_one_block_does_not_lower_the_others_again(cx: &mut TestAppContext) {
+        let (page, ov, cx) = mount(cx, "- a\n- b\n");
+        let (a, b) = cx.read(|cx| {
+            let outline = page.read(cx).outline();
+            (outline.roots[0].id, outline.roots[1].id)
+        });
+        let lowerings = |cx: &mut VisualTestContext, id| {
+            cx.read(|cx| {
+                let bv = ov.read(cx).block_view(id).expect("row mounted");
+                bv.read(cx).lowerings_for_test()
+            })
+        };
+        let (a_before, b_before) = (lowerings(cx, a), lowerings(cx, b));
+
+        focus_block(cx, &ov, a);
+        cx.simulate_keystrokes("enter x y z escape");
+        cx.run_until_parked();
+
+        assert_eq!(lowerings(cx, a), a_before + 1, "a's new text lowered once");
+        assert_eq!(lowerings(cx, b), b_before, "b is unchanged");
+
+        page.update(cx, |p, cx| p.set_block_text(b, "c", cx));
+        cx.run_until_parked();
+        assert_eq!(lowerings(cx, b), b_before + 1, "b's new text lowered");
+    }
+
     #[gpui::test]
     fn subtree_scope_renders_only_that_block_and_its_descendants(cx: &mut TestAppContext) {
         let (page, ov, cx) = mount_subtree(cx, "- a\n\t- a1\n- b\n");

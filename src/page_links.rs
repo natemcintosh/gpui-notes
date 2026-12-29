@@ -656,7 +656,13 @@ mod tests {
                     });
                 })
                 .size_full()
-                .child(render_block(&self.text, &extensions, None, window, cx))
+                .child(render_block(
+                    lower(&self.text, &extensions),
+                    &extensions,
+                    None,
+                    window,
+                    cx,
+                ))
         }
     }
 

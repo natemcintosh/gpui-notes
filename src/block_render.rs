@@ -419,15 +419,15 @@ fn apply_extensions(
     out
 }
 
+/// Draws the nodes `lower` returned for a block, given the same `extensions`.
 /// With `jump`, each paragraph also records its words for `goto_word`.
 pub fn render_block(
-    text: &str,
+    blocks: Vec<BlockNode>,
     extensions: &[&dyn InlineExtension],
     jump: Option<JumpSource>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let blocks = lower(text, extensions);
     let mut ctx = RenderCtx {
         paragraph_counter: 0,
         extensions,
@@ -1229,9 +1229,9 @@ mod runtime_tests {
             // the inner flex layout sizes its content.
             let body: AnyElement = if let Some(ext) = self.ext.as_deref() {
                 let exts: [&dyn InlineExtension; 1] = [ext];
-                render_block(&self.text, &exts, None, window, cx)
+                render_block(lower(&self.text, &exts), &exts, None, window, cx)
             } else {
-                render_block(&self.text, &[], None, window, cx)
+                render_block(lower(&self.text, &[]), &[], None, window, cx)
             };
             div()
                 .track_focus(&self.focus_handle)
