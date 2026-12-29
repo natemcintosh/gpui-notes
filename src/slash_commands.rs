@@ -21,8 +21,18 @@ pub enum SlashCommand {
     Time,
     Calc,
     Code,
+    Style(BlockStyle),
     /// The next such day, a week away when today is one.
     Next(Weekday),
+}
+
+/// The markdown that restyles a whole block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockStyle {
+    Quote,
+    Heading1,
+    Heading2,
+    Heading3,
 }
 
 /// What running a command does.
@@ -37,11 +47,12 @@ pub enum Action {
     CalcBlock,
     /// Ask for a language, then insert a fence tagged with it.
     CodeBlock,
+    Restyle(BlockStyle),
 }
 
 impl SlashCommand {
     /// Menu order.
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 18] = [
         Self::Today,
         Self::Tomorrow,
         Self::Yesterday,
@@ -49,6 +60,10 @@ impl SlashCommand {
         Self::Time,
         Self::Calc,
         Self::Code,
+        Self::Style(BlockStyle::Quote),
+        Self::Style(BlockStyle::Heading1),
+        Self::Style(BlockStyle::Heading2),
+        Self::Style(BlockStyle::Heading3),
         Self::Next(Weekday::Mon),
         Self::Next(Weekday::Tue),
         Self::Next(Weekday::Wed),
@@ -68,6 +83,10 @@ impl SlashCommand {
             Self::Time => "Time",
             Self::Calc => "Calc Block",
             Self::Code => "Code Block",
+            Self::Style(BlockStyle::Quote) => "Quote",
+            Self::Style(BlockStyle::Heading1) => "Heading 1",
+            Self::Style(BlockStyle::Heading2) => "Heading 2",
+            Self::Style(BlockStyle::Heading3) => "Heading 3",
             Self::Next(Weekday::Mon) => "Monday",
             Self::Next(Weekday::Tue) => "Tuesday",
             Self::Next(Weekday::Wed) => "Wednesday",
@@ -88,6 +107,10 @@ impl SlashCommand {
             Self::Time => "time",
             Self::Calc => "calc",
             Self::Code => "code",
+            Self::Style(BlockStyle::Quote) => "quote",
+            Self::Style(BlockStyle::Heading1) => "h1",
+            Self::Style(BlockStyle::Heading2) => "h2",
+            Self::Style(BlockStyle::Heading3) => "h3",
             Self::Next(Weekday::Mon) => "monday",
             Self::Next(Weekday::Tue) => "tuesday",
             Self::Next(Weekday::Wed) => "wednesday",
@@ -110,6 +133,7 @@ impl SlashCommand {
             Self::Time => Action::Time,
             Self::Calc => Action::CalcBlock,
             Self::Code => Action::CodeBlock,
+            Self::Style(style) => Action::Restyle(style),
             Self::Next(weekday) => {
                 let from = today.weekday().num_days_from_monday();
                 let ahead = (weekday.num_days_from_monday() + 6 - from) % 7 + 1;
@@ -226,6 +250,85 @@ pub fn fence(text: &str, range: &Range<usize>, language: &str) -> Fence {
     }
 }
 
+/// `text` with the command at `command` taken out and `style` applied to the
+/// block, and where the caret then goes: where the command was.
+///
+/// A heading is one line, the first; a quote is every line. Property lines
+/// (`key:: value`) stay as they are, or they would stop being properties.
+#[must_use]
+pub fn restyle(text: &str, command: &Range<usize>, style: BlockStyle) -> (String, usize) {
+    let spaces = [' ', '\t'];
+    let before = text[..command.start].trim_end_matches(spaces);
+    let after = text[command.end..].trim_start_matches(spaces);
+    // Keep the words on either side of the command apart.
+    let at_edge =
+        before.is_empty() || before.ends_with('\n') || after.is_empty() || after.starts_with('\n');
+    let gap = if at_edge { "" } else { " " };
+    let caret = before.len();
+    let text = format!("{before}{gap}{after}");
+
+    let mut styled = String::new();
+    let mut new_caret = 0;
+    let mut line_start = 0;
+    let mut heading_placed = false;
+    for line in text.split('\n') {
+        let (marker, removed) = if is_property(line) {
+            ("", 0)
+        } else if let Some(marker) = heading_marker(style) {
+            // Only the first line, and never one that opens a code fence.
+            if std::mem::replace(&mut heading_placed, true) || line.starts_with("```") {
+                ("", 0)
+            } else {
+                (marker, heading_prefix_len(line))
+            }
+        } else if line.starts_with('>') {
+            ("", 0)
+        } else {
+            ("> ", 0)
+        };
+        if !styled.is_empty() || line_start > 0 {
+            styled.push('\n');
+        }
+        if (line_start..=line_start + line.len()).contains(&caret) {
+            new_caret = styled.len() + marker.len() + (caret - line_start).saturating_sub(removed);
+        }
+        styled.push_str(marker);
+        styled.push_str(&line[removed..]);
+        line_start += line.len() + 1;
+    }
+    (styled, new_caret)
+}
+
+fn heading_marker(style: BlockStyle) -> Option<&'static str> {
+    match style {
+        BlockStyle::Heading1 => Some("# "),
+        BlockStyle::Heading2 => Some("## "),
+        BlockStyle::Heading3 => Some("### "),
+        BlockStyle::Quote => None,
+    }
+}
+
+/// The length of the heading marker `line` already starts with.
+fn heading_prefix_len(line: &str) -> usize {
+    let rest = line.trim_start_matches('#');
+    let hashes = line.len() - rest.len();
+    match rest.strip_prefix(' ') {
+        Some(_) if hashes > 0 => hashes + 1,
+        None if rest.is_empty() => hashes,
+        _ => 0,
+    }
+}
+
+fn is_property(line: &str) -> bool {
+    line.split_once("::").is_some_and(|(key, value)| {
+        !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_.".contains(c))
+            && (value.is_empty() || value.starts_with(' '))
+    })
+}
+
 /// The `/query` ending at `caret`. The `/` must start the text or follow
 /// whitespace, which leaves URLs and paths alone. Code fences have none.
 #[must_use]
@@ -262,7 +365,8 @@ pub fn matching(query: &str) -> Vec<SlashCommand> {
 mod tests {
     use super::*;
     use rstest::rstest;
-    use SlashCommand::{Calc, Code, DatePicker, Next, Time, Today, Tomorrow, Yesterday};
+    use BlockStyle::{Heading1, Heading2, Heading3, Quote};
+    use SlashCommand::{Calc, Code, DatePicker, Next, Style, Time, Today, Tomorrow, Yesterday};
 
     /// `|` marks the caret; it is stripped before scanning.
     #[rstest]
@@ -296,7 +400,14 @@ mod tests {
         Next(Weekday::Thu),
         Yesterday,
         DatePicker,
+        Style(Quote),
         Next(Weekday::Sat),
+    ])]
+    #[case::headings("h", &[
+        Style(Heading1),
+        Style(Heading2),
+        Style(Heading3),
+        Next(Weekday::Thu),
     ])]
     #[case::weekday("fr", &[Next(Weekday::Fri)])]
     #[case::prefixes_first("c", &[Calc, Code, DatePicker])]
@@ -357,6 +468,40 @@ mod tests {
             .filter(|tag| crate::syntax::highlight(tag, "x\n").is_none())
             .collect();
         assert_eq!(plain, Vec::<&str>::new());
+    }
+
+    /// `[` and `]` mark the command; `|` in the result is the caret.
+    #[rstest]
+    #[case::empty_block("[/h1]", Heading1, "# |")]
+    #[case::after_title("Title [/h2]", Heading2, "## Title|")]
+    #[case::before_title("[/h3] Title", Heading3, "### |Title")]
+    #[case::mid_line("a [/h1] b", Heading1, "# a| b")]
+    #[case::changes_level("## Title [/h1]", Heading1, "# Title|")]
+    #[case::only_first_line("one\ntwo [/h1]", Heading1, "# one\ntwo|")]
+    #[case::hash_tag_kept("#tag [/h1]", Heading1, "# #tag|")]
+    #[case::not_a_fence("```\nx\n```\n[/h1]", Heading1, "```\nx\n```\n|")]
+    #[case::quote_empty("[/quote]", Quote, "> |")]
+    #[case::quote_all_lines("one\ntwo [/quote]", Quote, "> one\n> two|")]
+    #[case::already_quoted("> one [/quote]", Quote, "> one|")]
+    #[case::keeps_properties("one [/quote]\ncollapsed:: true", Quote, "> one|\ncollapsed:: true")]
+    fn styles_apply_to_the_block(
+        #[case] marked: &str,
+        #[case] style: BlockStyle,
+        #[case] expected: &str,
+    ) {
+        let start = marked.find("[/").expect("test case marks the command");
+        let end = start + marked[start..].find(']').expect("closed mark") - 1;
+        let text = format!(
+            "{}{}{}",
+            &marked[..start],
+            &marked[start + 1..=end],
+            &marked[end + 2..]
+        );
+
+        let (mut styled, caret) = restyle(&text, &(start..end), style);
+        styled.insert(caret, '|');
+
+        assert_eq!(styled, expected);
     }
 
     /// `[` and `]` mark the range the fence replaces; `|` in the result is

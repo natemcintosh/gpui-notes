@@ -513,6 +513,11 @@ impl BlockView {
                     let time = Local::now().format("%H:%M").to_string();
                     self.insert_as_one_step(&input, state.range, &time, time.len(), cx);
                 }
+                Action::Restyle(style) => {
+                    let content = input.read(cx).content().clone();
+                    let (styled, caret) = slash_commands::restyle(&content, &state.range, style);
+                    self.insert_as_one_step(&input, 0..content.len(), &styled, caret, cx);
+                }
                 Action::CalcBlock => self.insert_fence(&input, &state.range, "calc", cx),
                 Action::CodeBlock => {
                     // The command goes; what is typed in its place narrows the list.
@@ -2288,14 +2293,14 @@ mod tests {
 
         cx.simulate_input("/");
         cx.run_until_parked();
-        assert_eq!(labels(cx, &bv).expect("open").len(), 14);
+        assert_eq!(labels(cx, &bv).expect("open").len(), 18);
         assert!(row_in_view(cx, 0) && row_in_view(cx, 9));
         assert!(!row_in_view(cx, 10), "the eleventh row is below the fold");
 
         // Up from the top wraps to the last row.
         cx.simulate_keystrokes("up");
         cx.run_until_parked();
-        assert!(row_in_view(cx, 13));
+        assert!(row_in_view(cx, 17));
         assert!(!row_in_view(cx, 0));
 
         cx.simulate_keystrokes("down");
@@ -2316,9 +2321,9 @@ mod tests {
             ..Default::default()
         });
         cx.run_until_parked();
-        assert!(row_in_view(cx, 13), "the wheel's position is kept");
+        assert!(row_in_view(cx, 17), "the wheel's position is kept");
 
-        click(cx, "completion-row-13");
+        click(cx, "completion-row-17");
         let sunday = journal::today()
             .iter_days()
             .skip(1)
@@ -2344,5 +2349,26 @@ mod tests {
             "{text}"
         );
         assert_eq!(caret(cx, &bv), text.len());
+    }
+
+    #[gpui::test]
+    fn heading_and_quote_restyle_the_block_in_one_undo_step(cx: &mut TestAppContext) {
+        let (page, bv, cx) = edit_empty_block(cx);
+        let saved =
+            |cx: &mut gpui::VisualTestContext| cx.read(|cx| page.read(cx).outline().serialize());
+
+        cx.simulate_input("Title /h2");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(block_text(cx, &bv), "## Title");
+        assert_eq!(caret(cx, &bv), "## Title".len());
+
+        cx.simulate_input(" /quote");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(saved(cx), "- > ## Title\n");
+
+        page.update(cx, Page::undo);
+        assert_eq!(saved(cx), "- ## Title /quote\n");
     }
 }

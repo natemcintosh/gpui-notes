@@ -15,9 +15,6 @@ use gpui::SharedString;
 
 use crate::slash_commands::{self, SlashCommand};
 
-/// Most page names the `[[` list offers.
-const MAX_ROWS: usize = 8;
-
 /// An open completion site in the buffer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trigger {
@@ -67,8 +64,8 @@ pub fn trigger_at(text: &str, caret: usize) -> Option<Trigger> {
     })
 }
 
-/// Rows for `query`: prefix matches first, then substring matches, both
-/// case-insensitive and each capped at `MAX_ROWS` in total. A `New` row is
+/// Rows for `query`: every name matching it ignoring case, prefix matches
+/// first, then substring matches. A `New` row is
 /// appended whenever the query is non-empty and no candidate already equals it.
 #[must_use]
 pub fn candidates(query: &str, names: &[SharedString]) -> Vec<Candidate> {
@@ -87,7 +84,6 @@ pub fn candidates(query: &str, names: &[SharedString]) -> Vec<Candidate> {
     let mut rows: Vec<Candidate> = prefixed
         .into_iter()
         .chain(contained)
-        .take(MAX_ROWS)
         .map(Candidate::Existing)
         .collect();
 
@@ -273,11 +269,13 @@ mod tests {
     }
 
     #[test]
-    fn existing_matches_are_capped_but_the_new_row_survives() {
-        let all = names(&["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"]);
+    fn every_match_is_listed_ahead_of_the_new_row() {
+        let all = names(&[
+            "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10", "a11",
+        ]);
         let rows = candidates("a", &all);
-        assert_eq!(rows.len(), MAX_ROWS + 1, "8 matches plus the New row");
-        assert_eq!(rows[MAX_ROWS], Candidate::New("a".into()));
+        assert_eq!(rows.len(), all.len() + 1);
+        assert_eq!(rows[all.len()], Candidate::New("a".into()));
     }
 
     #[test]
