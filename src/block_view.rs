@@ -27,9 +27,9 @@ use crate::goto_word::{self, JumpSource};
 use crate::journal;
 use crate::outline::{self, BlockId, Outline};
 use crate::page::{Page, PageEvent};
-use crate::page_completion::{self, CompletionState};
+use crate::page_completion::{self, CompletionState, Trigger};
 use crate::page_links::{LinkIndex, PageLinkExt};
-use crate::slash_commands;
+use crate::slash_commands::{self, Action};
 use crate::text_input::{
     Backspace, Paste, PendingVerticalPlacement, TextInput, TextInputEvent, VerticalDirection,
     VerticalMovementOutcome,
@@ -75,6 +75,9 @@ impl EventEmitter<BlockViewEvent> for BlockView {}
 pub enum Popup {
     /// The `[[Page]]` list or the `/` command menu.
     Completion(CompletionState),
+    /// The languages `/code` offers. Its range is what has been typed to
+    /// narrow them down.
+    Language(CompletionState),
     Calendar(DatePicker),
 }
 
@@ -390,35 +393,48 @@ impl BlockView {
         };
         let previous = match popup {
             Some(Popup::Calendar(picker)) if picker.still_applies(&content, &selection) => return,
-            Some(Popup::Completion(state)) => Some((state.range.clone(), state.selected)),
+            Some(Popup::Completion(state) | Popup::Language(state)) => {
+                Some((state.range.clone(), state.selected))
+            }
             Some(Popup::Calendar(_)) | None => None,
+        };
+        // Repainting the input re-notifies without moving the caret; keep the
+        // highlighted row so the popup doesn't flick back to the top under the
+        // user.
+        let keep_selection = |mut state: CompletionState| {
+            if let Some((range, selected)) = &previous {
+                if *range == state.range {
+                    state.selected = (*selected).min(state.candidates.len() - 1);
+                }
+            }
+            state
         };
 
         let caret = selection.is_empty().then_some(selection.start);
-        let command = caret.and_then(|caret| slash_commands::trigger_at(&content, caret));
-        if command.as_ref().map(|trigger| trigger.range.start) != *slash {
-            *slash = None;
-        }
-        // Inside a `[[` the page list wins over the command menu.
-        let next = match caret.and_then(|caret| page_completion::trigger_at(&content, caret)) {
-            Some(trigger) => CompletionState::new(&trigger, &Self::completion_names(cx)),
-            None => command
-                .filter(|_| slash.is_some())
-                .and_then(|trigger| CompletionState::slash(&trigger)),
+        // The language list stays for as long as a tag is being typed into it.
+        let language = match popup {
+            Some(Popup::Language(state)) => caret
+                .and_then(|caret| slash_commands::language_at(&content, state.range.start, caret)),
+            _ => None,
         };
-        let next = next
-            .map(|mut state| {
-                // Repainting the input re-notifies without moving the caret;
-                // keep the highlighted row so the popup doesn't flick back to
-                // the top under the user.
-                if let Some((range, selected)) = &previous {
-                    if *range == state.range {
-                        state.selected = (*selected).min(state.candidates.len() - 1);
-                    }
-                }
-                state
-            })
-            .map(Popup::Completion);
+        let next = if let Some(trigger) = language {
+            Some(Popup::Language(keep_selection(CompletionState::languages(
+                &trigger,
+            ))))
+        } else {
+            let command = caret.and_then(|caret| slash_commands::trigger_at(&content, caret));
+            if command.as_ref().map(|trigger| trigger.range.start) != *slash {
+                *slash = None;
+            }
+            // Inside a `[[` the page list wins over the command menu.
+            let state = match caret.and_then(|caret| page_completion::trigger_at(&content, caret)) {
+                Some(trigger) => CompletionState::new(&trigger, &Self::completion_names(cx)),
+                None => command
+                    .filter(|_| slash.is_some())
+                    .and_then(|trigger| CompletionState::slash(&trigger)),
+            };
+            state.map(keep_selection).map(Popup::Completion)
+        };
 
         if *popup != next {
             *popup = next;
@@ -462,7 +478,7 @@ impl BlockView {
             return false;
         };
         let state = match popup {
-            Some(Popup::Completion(state)) => state.clone(),
+            Some(Popup::Completion(state) | Popup::Language(state)) => state.clone(),
             Some(Popup::Calendar(_)) => return true,
             None => return false,
         };
@@ -470,15 +486,32 @@ impl BlockView {
         cx.notify();
 
         if let Some(command) = state.command() {
+            *popup = None;
+            *slash = None;
             let today = journal::today();
-            if let Some(date) = command.date(today) {
-                *popup = None;
-                self.insert_date_link(&input, state.range, date, cx);
-            } else {
-                *slash = None;
-                let text = input.read(cx).content().clone();
-                *popup = Some(Popup::Calendar(DatePicker::new(state.range, text, today)));
+            match command.action(today) {
+                Action::Link(date) => self.insert_date_link(&input, state.range, date, cx),
+                Action::PickDate => {
+                    let text = input.read(cx).content().clone();
+                    *popup = Some(Popup::Calendar(DatePicker::new(state.range, text, today)));
+                }
+                Action::CalcBlock => self.insert_fence(&input, &state.range, "calc", cx),
+                Action::CodeBlock => {
+                    // The command goes; what is typed in its place narrows the list.
+                    let start = state.range.start;
+                    *popup = Some(Popup::Language(CompletionState::languages(&Trigger {
+                        range: start..start,
+                        query: String::new(),
+                    })));
+                    input.update(cx, |input, cx| input.replace_range(state.range, "", 0, cx));
+                }
             }
+            return true;
+        }
+
+        if let Some(language) = state.language() {
+            *popup = None;
+            self.insert_fence(&input, &state.range, language, cx);
             return true;
         }
 
@@ -501,8 +534,7 @@ impl BlockView {
         true
     }
 
-    /// Replaces `range` with a link to `date`'s journal, as an undo step of
-    /// its own rather than part of the typing around it.
+    /// Replaces `range` with a link to `date`'s journal.
     fn insert_date_link(
         &mut self,
         input: &Entity<TextInput>,
@@ -511,8 +543,33 @@ impl BlockView {
         cx: &mut Context<Self>,
     ) {
         let link = format!("[[{}]]", date.format("%Y-%m-%d"));
+        self.insert_as_one_step(input, range, &link, link.len(), cx);
+    }
+
+    /// Replaces `range` with a `language` code fence and puts the caret in it.
+    fn insert_fence(
+        &mut self,
+        input: &Entity<TextInput>,
+        range: &std::ops::Range<usize>,
+        language: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let fence = slash_commands::fence(input.read(cx).content(), range, language);
+        self.insert_as_one_step(input, fence.range, &fence.text, fence.caret, cx);
+    }
+
+    /// Splices `text` over `range` as an undo step of its own rather than part
+    /// of the typing around it.
+    fn insert_as_one_step(
+        &mut self,
+        input: &Entity<TextInput>,
+        range: std::ops::Range<usize>,
+        text: &str,
+        caret_in_text: usize,
+        cx: &mut Context<Self>,
+    ) {
         let content = input.update(cx, |input, cx| {
-            input.replace_range(range, &link, link.len(), cx);
+            input.replace_range(range, text, caret_in_text, cx);
             input.content().to_string()
         });
         // Flushed here, not left to `Changed`, to close the step around it.
@@ -526,7 +583,7 @@ impl BlockView {
 
     fn accept_completion_row(&mut self, row: usize, cx: &mut Context<Self>) {
         if let BlockMode::Editing {
-            popup: Some(Popup::Completion(state)),
+            popup: Some(Popup::Completion(state) | Popup::Language(state)),
             ..
         } = &mut self.mode
         {
@@ -572,7 +629,7 @@ impl BlockView {
         else {
             return false;
         };
-        if let Popup::Completion(state) = popup {
+        if let Popup::Completion(state) | Popup::Language(state) = popup {
             match direction {
                 VerticalDirection::Up => state.select_up(),
                 VerticalDirection::Down => state.select_down(),
@@ -741,7 +798,7 @@ impl BlockView {
         };
 
         let content = match popup {
-            Popup::Completion(state) => Self::render_completion(state, cx),
+            Popup::Completion(state) | Popup::Language(state) => Self::render_completion(state, cx),
             Popup::Calendar(picker) => Self::render_calendar(picker, cx),
         };
 
@@ -1026,10 +1083,10 @@ impl BlockView {
         }
     }
 
-    /// The popup's visible rows, or `None` when no popup is open.
+    /// The popup's visible rows, or `None` when no list is open.
     pub(crate) fn completion_labels_for_test(&self) -> Option<Vec<SharedString>> {
         let BlockMode::Editing {
-            popup: Some(Popup::Completion(state)),
+            popup: Some(Popup::Completion(state) | Popup::Language(state)),
             ..
         } = &self.mode
         else {
@@ -2053,5 +2110,127 @@ mod tests {
 
         assert_eq!(month(cx, &bv), None);
         assert_eq!(block_text(cx, &bv), "/datex");
+    }
+
+    #[gpui::test]
+    fn calc_puts_the_caret_in_a_fence_that_round_trips(cx: &mut TestAppContext) {
+        let (page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("Budget /calc");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(block_text(cx, &bv), "Budget\n```calc\n\n```");
+        assert_eq!(caret(cx, &bv), "Budget\n```calc\n".len());
+        assert_eq!(labels(cx, &bv), None);
+
+        // Enter stays inside the fence rather than making a sibling.
+        cx.simulate_input("a = 2");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("a * 3");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        let saved = "- Budget\n  ```calc\n  a = 2\n  a * 3\n  ```\n";
+        cx.read(|cx| {
+            let outline = page.read(cx).outline();
+            assert_eq!(outline.serialize(), saved);
+            assert_eq!(Outline::parse(saved).serialize(), saved);
+        });
+    }
+
+    #[gpui::test]
+    fn an_inserted_fence_is_its_own_undo_step(cx: &mut TestAppContext) {
+        let (page, _bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("/calc");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("1");
+        cx.run_until_parked();
+
+        page.update(cx, Page::undo);
+        cx.read(|cx| {
+            let empty = "- ```calc\n\n  ```\n";
+            assert_eq!(page.read(cx).outline().serialize(), empty);
+            let reloaded = Outline::parse(empty);
+            let block = reloaded.first_block_id().and_then(|id| reloaded.get(id));
+            assert_eq!(block, Some("```calc\n\n```"));
+        });
+        page.update(cx, Page::undo);
+        cx.read(|cx| {
+            assert_eq!(page.read(cx).outline().serialize(), "- /calc\n");
+        });
+    }
+
+    #[gpui::test]
+    fn code_narrows_a_language_list_as_it_is_typed(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("/code");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(block_text(cx, &bv), "", "the command makes way");
+        let all = labels(cx, &bv).expect("the language list is open");
+        assert_eq!(all[..2], ["No language", "python"]);
+
+        cx.simulate_input("ru");
+        cx.run_until_parked();
+        assert_eq!(labels(cx, &bv).unwrap(), ["rust", "ruby", "ru"]);
+
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert_eq!(block_text(cx, &bv), "```ruby\n\n```");
+        assert_eq!(caret(cx, &bv), "```ruby\n".len());
+        assert_eq!(labels(cx, &bv), None);
+    }
+
+    #[gpui::test]
+    fn code_without_a_language_is_a_second_enter(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("run /code");
+        cx.simulate_keystrokes("enter enter");
+        cx.run_until_parked();
+
+        assert_eq!(block_text(cx, &bv), "run\n```\n\n```");
+        assert_eq!(caret(cx, &bv), "run\n```\n".len());
+    }
+
+    #[gpui::test]
+    fn a_language_can_be_clicked_or_typed_from_outside_the_list(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("/code");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        click(cx, "completion-row-2");
+        assert_eq!(block_text(cx, &bv), "```rust\n\n```");
+
+        let (_page, bv, cx) = edit_empty_block(cx);
+        cx.simulate_input("/code");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("elixir");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(block_text(cx, &bv), "```elixir\n\n```");
+    }
+
+    #[gpui::test]
+    fn the_language_list_closes_on_escape_or_a_space(cx: &mut TestAppContext) {
+        let (_page, bv, cx) = edit_empty_block(cx);
+
+        cx.simulate_input("/code");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("py");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(labels(cx, &bv), None);
+        assert_eq!(block_text(cx, &bv), "py", "the text and the editor stay");
+
+        cx.simulate_input(" /code");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("a ");
+        cx.run_until_parked();
+        assert_eq!(labels(cx, &bv), None);
+        assert_eq!(block_text(cx, &bv), "py a ");
     }
 }

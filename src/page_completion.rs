@@ -1,5 +1,5 @@
 //! Inline completion model for `[[Page]]` links, also used to list the `/`
-//! commands (see `slash_commands`).
+//! commands and the languages of `/code` (see `slash_commands`).
 //!
 //! This module is pure: it maps a buffer plus a caret offset onto a list of
 //! candidate names, and knows what text to splice back in when one is accepted.
@@ -38,13 +38,15 @@ pub enum Candidate {
     New(SharedString),
     /// A slash command.
     Command(SlashCommand),
+    /// The tag for a new code fence; empty for none.
+    Language(SharedString),
 }
 
 impl Candidate {
     fn page_name(&self) -> Option<&SharedString> {
         match self {
             Self::Existing(name) | Self::New(name) => Some(name),
-            Self::Command(_) => None,
+            Self::Command(_) | Self::Language(_) => None,
         }
     }
 }
@@ -133,12 +135,35 @@ impl CompletionState {
         })
     }
 
+    /// The language list for `trigger`. Never empty, as whatever is typed can
+    /// be the tag.
+    #[must_use]
+    pub fn languages(trigger: &Trigger) -> Self {
+        Self {
+            range: trigger.range.clone(),
+            candidates: slash_commands::languages(&trigger.query, MAX_ROWS)
+                .into_iter()
+                .map(|tag| Candidate::Language(tag.to_string().into()))
+                .collect(),
+            selected: 0,
+        }
+    }
+
+    /// The highlighted row's tag, when this is the language list.
+    #[must_use]
+    pub fn language(&self) -> Option<&SharedString> {
+        match self.candidates.get(self.selected)? {
+            Candidate::Language(tag) => Some(tag),
+            Candidate::Existing(_) | Candidate::New(_) | Candidate::Command(_) => None,
+        }
+    }
+
     /// The highlighted row's command, when this is the slash menu.
     #[must_use]
     pub fn command(&self) -> Option<SlashCommand> {
         match self.candidates.get(self.selected)? {
             Candidate::Command(command) => Some(*command),
-            Candidate::Existing(_) | Candidate::New(_) => None,
+            Candidate::Existing(_) | Candidate::New(_) | Candidate::Language(_) => None,
         }
     }
 
@@ -174,6 +199,8 @@ impl CompletionState {
             Candidate::Existing(name) => name.clone(),
             Candidate::New(name) => SharedString::from(format!("New page: {name}")),
             Candidate::Command(command) => command.label().into(),
+            Candidate::Language(tag) if tag.is_empty() => "No language".into(),
+            Candidate::Language(tag) => tag.clone(),
         })
     }
 }
