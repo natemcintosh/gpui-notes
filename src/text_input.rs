@@ -50,6 +50,7 @@ actions!(
         Cancel,
         Bold,
         Italic,
+        Link,
     ]
 );
 
@@ -602,6 +603,19 @@ impl TextInput {
 
     fn italic(&mut self, _: &Italic, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_emphasis(Emphasis::Italic, cx);
+    }
+
+    /// Makes the selection the label of a markdown link, with the caret where
+    /// the URL goes. With no selection it goes where the label does.
+    fn link(&mut self, _: &Link, _: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selection.range();
+        let caret = if selected.is_empty() {
+            selected.start + "[".len()
+        } else {
+            selected.end + "[](".len()
+        };
+        let (content, _) = apply_surround(&self.content, selected, "[", "]()");
+        self.apply_edit(content, caret..caret, cx);
     }
 
     fn toggle_emphasis(&mut self, emphasis: Emphasis, cx: &mut Context<Self>) {
@@ -1480,6 +1494,7 @@ impl Render for TextInput {
             .when(self.markdown, |el| {
                 el.on_action(cx.listener(Self::bold))
                     .on_action(cx.listener(Self::italic))
+                    .on_action(cx.listener(Self::link))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -1667,6 +1682,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(crate::cmd!("x"), Cut, Some("TextInput")),
         KeyBinding::new(crate::cmd!("b"), Bold, Some("TextInput")),
         KeyBinding::new(crate::cmd!("i"), Italic, Some("TextInput")),
+        KeyBinding::new(crate::cmd!("k"), Link, Some("TextInput")),
     ]);
 }
 
@@ -2432,6 +2448,27 @@ mod tests {
         cx.simulate_keystrokes(&format!("{cmd}-b"));
         cx.run_until_parked();
         assert_buffer(cx, &input, "hi", 2..2);
+    }
+
+    #[gpui::test]
+    fn link_wraps_the_selection_and_waits_for_the_url(cx: &mut TestAppContext) {
+        let (input, cx) = mount_wrapped_input(cx, "see docs");
+        let cmd = crate::cmd_key();
+
+        cx.simulate_keystrokes("end shift-left shift-left shift-left shift-left");
+        cx.simulate_keystrokes(&format!("{cmd}-k"));
+        cx.run_until_parked();
+        assert_buffer(cx, &input, "see [docs]()", 11..11);
+    }
+
+    #[gpui::test]
+    fn link_without_a_selection_waits_for_the_label(cx: &mut TestAppContext) {
+        let (input, cx) = mount_wrapped_input(cx, "ab");
+        let cmd = crate::cmd_key();
+
+        cx.simulate_keystrokes(&format!("home right {cmd}-k"));
+        cx.run_until_parked();
+        assert_buffer(cx, &input, "a[]()b", 2..2);
     }
 
     /// Single-line fields (the page picker) keep plain replace-the-selection
